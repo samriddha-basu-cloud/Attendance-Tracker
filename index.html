@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#1e1b4b" />
+  <title>SIOM Attendance Tracker</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%234f46e5'/><path d='M18 33l9 9 19-20' stroke='white' stroke-width='7' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <div class="brand">
+        <span class="logo" aria-hidden="true">✓</span>
+        <div>
+          <h1>Attendance Tracker</h1>
+          <p class="sub">SIOM Nashik · MBA (Operations Management)</p>
+        </div>
+      </div>
+      <div class="pickers">
+        <label>Batch
+          <select id="batch"></select>
+        </label>
+        <label>Semester
+          <select id="sem"></select>
+        </label>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="summary" id="summary"></section>
+
+    <section class="card sync">
+      <div class="sync-head">
+        <h2>Sync from LMS</h2>
+        <span class="muted small" id="lastSync"></span>
+      </div>
+      <form id="syncForm" autocomplete="on">
+        <div class="row">
+          <input id="username" name="username" placeholder="LMS ID (PRN)" autocomplete="username" inputmode="numeric" required />
+          <input id="password" name="password" type="password" placeholder="Password" autocomplete="current-password" required />
+          <button type="submit" class="btn primary" id="syncBtn">Fetch attendance</button>
+        </div>
+        <p class="muted small">Your password goes straight to lms.siom.in through this site's server for one request and is never saved. Only your ID is remembered on this device.</p>
+      </form>
+      <details class="paste">
+        <summary>Or paste the attendance table</summary>
+        <p class="muted small">Open the LMS attendance report, select the whole table, copy it and paste it here.</p>
+        <textarea id="pasteBox" rows="6" placeholder="Paste the copied table here…"></textarea>
+        <button class="btn" id="pasteBtn" type="button">Read pasted table</button>
+      </details>
+      <div id="syncMsg" class="msg" hidden></div>
+    </section>
+
+    <section id="importPanel" class="card import" hidden></section>
+
+    <section>
+      <div class="section-head">
+        <h2>Subjects</h2>
+        <label class="toggle small"><input type="checkbox" id="showProjects" /> Show projects / internship</label>
+      </div>
+      <div id="subjects" class="subjects"></div>
+    </section>
+
+    <section class="card electives" id="electivesCard"></section>
+
+    <section class="card policy">
+      <h2>How this is worked out</h2>
+      <ul>
+        <li>Each credit is 10 sessions: a <b>3-credit</b> subject has <b>30</b> classes, a <b>2-credit</b> subject <b>20</b>, a 1-credit subject 10.</li>
+        <li>SIU requires at least <b>75%</b> attendance in every course to sit the end-semester exam: <b>23 of 30</b>, <b>15 of 20</b>, <b>8 of 10</b>.</li>
+        <li>So you can miss at most 7 classes of a 3-credit subject and 5 of a 2-credit subject across the whole term.</li>
+        <li>Credits come from the official SIU programme structures for 2025–27 and 2026–28. You can change the planned sessions on any subject if your timetable differs.</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="wrap foot muted small">Data stays in this browser. Not an official SIOM/SIU tool.</footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
