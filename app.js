@@ -893,6 +893,11 @@ function handleFetchResult(data) {
     prof().session = data.session;
     save();
     cloudPull();
+  } else if (data.ok) {
+    // LMS accepted the password but the server couldn't open an online session.
+    cloudState = "local";
+    cloudNote = "online storage isn't switched on for this site yet, so the server couldn't sign you in for it";
+    renderExemptions();
   }
   if (!data.ok) {
     appMsg(`Couldn't fetch from the LMS: ${esc(data.error || "unknown error")}. You can still enter numbers by hand or use <b>Paste Table</b>.`, "err");
