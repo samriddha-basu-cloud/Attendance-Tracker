@@ -533,3 +533,14 @@ fieldset.subj legend {
 [data-theme="neon"] .banner { border-color: var(--warn); box-shadow: 0 0 12px rgba(255, 210, 63, 0.35); }
 [data-theme="neon"] .foot { color: var(--muted); font-family: Orbitron, sans-serif; font-size: 10px; letter-spacing: 0.08em; }
 [data-theme="neon"] input[type="checkbox"] { accent-color: var(--pink); }
+
+/* ===== online storage badge ===== */
+.cloud { margin: 2px 0 8px !important; padding: 6px 8px; font-size: 13px; border: 1px solid var(--shade); background: var(--field); }
+.cloud .btn { margin-left: 6px; vertical-align: middle; }
+.cloud-on { border-color: var(--safe); background: var(--safe-bg); }
+.cloud-err { border-color: var(--lost); background: var(--lost-bg); }
+.cloud-off { border-style: dashed; }
+tr.editing td { outline: 2px solid var(--sel); outline-offset: -2px; }
+[data-theme="glass"] .cloud { border-radius: 12px; border-color: var(--glass-border); }
+[data-theme="neon"] .cloud { border-radius: 4px; }
+[data-theme="neon"] .cloud-on { box-shadow: 0 0 10px rgba(57, 255, 156, 0.3); }

@@ -150,19 +150,23 @@
         <div id="subjects" class="subjects"></div>
 
         <h2 class="sec" id="exemptions">Exemptions Log</h2>
-        <fieldset>
-          <legend>Add an exemption</legend>
+        <fieldset id="exFormBox">
+          <legend id="exFormLegend">Add an exemption</legend>
           <form id="exForm" class="ex-form">
             <label>Subject <select id="exSubject" required></select></label>
             <label>Date <input id="exDate" type="date" required /></label>
             <label>Session <select id="exSession" required></select></label>
             <label>Purpose <select id="exPurpose" required></select></label>
             <label class="wide">Details (optional) <input id="exDetails" maxlength="120" placeholder="e.g. Inter-college case competition at IIM" /></label>
-            <div class="btn-row wide"><button class="btn default" type="submit">Add Exemption</button></div>
+            <div class="btn-row wide">
+              <button class="btn default" type="submit" id="exSubmit">Add Exemption</button>
+              <button class="btn" type="button" id="exCancel" hidden>Cancel Edit</button>
+            </div>
           </form>
         </fieldset>
         <fieldset>
           <legend>Your exemptions (<span id="exCount">0</span>)</legend>
+          <div id="exCloud"></div>
           <div id="exList"></div>
           <p class="small">
             When the academic department updates an exemption, it shows up as <b>Present</b> on the LMS.

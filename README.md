@@ -19,9 +19,27 @@ A small web app for SIOM Nashik MBA (Operations Management) students to see, per
 
 ## Deploy on Vercel
 
-1. Import this repository in Vercel (**Add New → Project**).
-2. Framework preset: **Other**. No build command, no output directory.
-3. Deploy. The static files are served from the root and `api/attendance.js` becomes `/api/attendance`.
+1. In Vercel: **Add New → Project**, import this repository.
+2. Framework preset: **Other**. Leave build command and output directory empty. Deploy.
+
+### Turn on online exemptions (per PRN)
+
+Exemptions are saved online per PRN so students can add, edit and remove them from any device.
+This needs a small Redis database (Upstash has a free tier):
+
+1. Open the project in Vercel → **Storage** tab → **Create Database** → pick **Upstash for Redis** (Marketplace) → free plan → connect it to this project.
+   This adds `KV_REST_API_URL` and `KV_REST_API_TOKEN` to the project's environment variables.
+2. Optional but recommended: **Settings → Environment Variables** → add `SESSION_SECRET` with any long random string (32+ characters).
+   If you skip it, the Redis token is used to sign sessions.
+3. **Redeploy** (Deployments → ⋯ → Redeploy) so the new variables take effect.
+
+Without the database the app still works; exemptions are then kept only on each device.
+
+### How online exemptions are protected
+
+- A student proves they own a PRN by signing in with their **LMS password**. The server checks it with lms.siom.in once and never stores it.
+- After that the server issues a signed session (valid 30 days) for that PRN only. Every exemption request must carry it, so one PRN can never read or change another's exemptions.
+- Logging out removes the session from that device. Signing in without a password ("Continue Without Fetching") works offline only; anything added that way is uploaded the next time the student signs in with their password.
 
 ## Run locally
 
@@ -36,4 +54,6 @@ vercel dev
 | --- | --- |
 | `index.html`, `styles.css`, `app.js` | The app (no build step) |
 | `data.js` | Courses and credits for both batches |
-| `api/attendance.js` | LMS sign-in and report scraper (Vercel function) |
+| `api/attendance.js` | LMS sign-in and report scraper; issues the PRN session (Vercel function) |
+| `api/exemptions.js` | Create / read / update / delete a PRN's exemptions (Vercel function) |
+| `api/_lib/` | Session signing and the Redis REST client |

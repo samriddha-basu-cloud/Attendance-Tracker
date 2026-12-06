@@ -3,6 +3,10 @@
 // and returns every HTML table on that page as plain rows of text.
 //
 // Credentials are used only for this one request. They are never stored or logged.
+// On success it also returns a signed session token for the PRN, which the app
+// uses to read and change that PRN's exemptions (see api/exemptions.js).
+
+import { signSession } from "./_lib/session.js";
 
 const BASE = "https://lms.siom.in";
 const LOGIN_URL = `${BASE}/login/index.php`;
@@ -129,6 +133,7 @@ export default async function handler(req, res) {
     return;
   }
 
+  let session = null; // issued as soon as the LMS accepts the password
   try {
     const jar = new CookieJar();
 
@@ -153,10 +158,12 @@ export default async function handler(req, res) {
       return;
     }
 
+    session = signSession(username);
+
     // 3. Open the attendance report.
     const report = await request(REPORT_URL, jar);
     if (isLoginPage(report.url, report.html)) {
-      res.status(502).json({ ok: false, error: "Signed in, but the attendance report asked to log in again." });
+      res.status(502).json({ ok: false, session, error: "Signed in, but the attendance report asked to log in again." });
       return;
     }
 
@@ -165,8 +172,8 @@ export default async function handler(req, res) {
     const bodyHtml = /<body[^>]*>([\s\S]*)<\/body>/i.exec(report.html)?.[1] || report.html;
     const text = cellText(bodyHtml).slice(0, 4000);
 
-    res.status(200).json({ ok: true, fetchedAt: new Date().toISOString(), title, tables, text });
+    res.status(200).json({ ok: true, fetchedAt: new Date().toISOString(), title, tables, text, session });
   } catch (err) {
-    res.status(502).json({ ok: false, error: `Could not reach the LMS: ${err.message}` });
+    res.status(502).json({ ok: false, session, error: `Could not reach the LMS: ${err.message}` });
   }
 }

@@ -263,10 +263,14 @@ function startApp() {
   if (!prof()) return renderLogin();
   pendingImport = null;
   bannerHidden = sessionStorage.getItem(`banner-${store.current}`) === "1";
+  editingId = null;
+  cloudState = "local";
+  cloudNote = "";
   $("loginView").hidden = true;
   $("appView").hidden = false;
   render();
   window.scrollTo(0, 0);
+  if (prof().session) cloudPull();
 }
 
 function render() {
@@ -476,6 +480,7 @@ $("semSel").addEventListener("change", (e) => {
 });
 
 $("logoutBtn").addEventListener("click", () => {
+  if (prof()) prof().session = null; // next login needs the LMS password to reach online data
   store.current = null;
   save();
   $("lPrn").value = "";
@@ -613,10 +618,88 @@ function courseName(sem, code, p = prof()) {
   return [...sd.core, ...sd.electives].find((c) => c.code === code)?.name || code;
 }
 
+/* ---------- online storage (per PRN) ---------- */
+
+const slotKey = (x) => `${x.sem}|${x.code}|${x.date}|${x.session}`;
+let editingId = null;
+let cloudState = "local"; // "local" | "syncing" | "online" | "error"
+let cloudNote = "";
+
+async function cloudApi(method, body, id) {
+  const p = prof();
+  const res = await fetch(`/api/exemptions${id ? `?id=${encodeURIComponent(id)}` : ""}`, {
+    method,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${p.session}` },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({ ok: false, error: `Server error (${res.status})` }));
+  if (res.status === 401 || res.status === 503) {
+    // Session expired, or storage not configured: fall back to this device.
+    p.session = null;
+    save();
+    cloudState = "local";
+    cloudNote = data.error || "";
+  }
+  if (!data.ok) {
+    const err = new Error(data.error || "Request failed");
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+const toPayload = (x) => ({ sem: x.sem, code: x.code, date: x.date, session: x.session, purpose: x.purpose, details: x.details || "" });
+
+// Pull the PRN's exemptions from the server. Anything logged on this device
+// while offline is uploaded first, so nothing is lost.
+let pulling = null;
+function cloudPull() {
+  if (!pulling) pulling = doCloudPull().finally(() => (pulling = null));
+  return pulling;
+}
+async function doCloudPull() {
+  const p = prof();
+  if (!p?.session) return;
+  cloudState = "syncing";
+  renderExemptions();
+  try {
+    const { items } = await cloudApi("GET");
+    const online = new Set(items.map(slotKey));
+    const toUpload = p.exemptions.filter((x) => !x.remote && !online.has(slotKey(x)));
+    for (const x of toUpload) {
+      const { item } = await cloudApi("POST", toPayload(x));
+      items.push(item);
+    }
+    p.exemptions = items.map((x) => ({ ...x, remote: true }));
+    cloudState = "online";
+    cloudNote = toUpload.length ? `Uploaded ${toUpload.length} exemption(s) saved on this device.` : "";
+    save();
+  } catch (err) {
+    if (cloudState !== "local") cloudState = "error";
+    cloudNote = err.message;
+  }
+  render();
+}
+
+function cloudBadge() {
+  const p = prof();
+  if (cloudState === "syncing") return `<p class="cloud cloud-sync">&#8987; Syncing with your PRN&hellip;</p>`;
+  if (p.session && cloudState === "online")
+    return `<p class="cloud cloud-on">&#9729; Saved online to PRN ${esc(store.current)} &mdash; log in with your LMS password on any device to see and edit them.
+      <button class="btn small-btn" type="button" id="cloudRefresh">Refresh</button>${cloudNote ? `<br><span class="small">${esc(cloudNote)}</span>` : ""}</p>`;
+  if (p.session && cloudState === "error")
+    return `<p class="cloud cloud-err">&#9888; Couldn't reach online storage: ${esc(cloudNote)}. <button class="btn small-btn" type="button" id="cloudRefresh">Try again</button></p>`;
+  return `<p class="cloud cloud-off">&#128190; Saved on this device only.${
+    cloudNote ? ` <span class="small">(${esc(cloudNote)})</span>` : ""
+  } Log in with your LMS password to keep them online for your PRN and edit them from any device.</p>`;
+}
+
 function renderExemptions() {
   const p = prof();
   const all = [...p.exemptions].sort((a, b) => (a.date + a.session).localeCompare(b.date + b.session));
   $("exCount").textContent = all.length;
+  $("exCloud").innerHTML = cloudBadge();
+  const busy = cloudState === "syncing" ? "disabled" : "";
   if (!all.length) {
     $("exList").innerHTML = `<p class="small">No exemptions logged yet. Add one above whenever you miss a class for an approved activity.</p>`;
     return;
@@ -625,11 +708,12 @@ function renderExemptions() {
       <tr><th>#</th><th>Date</th><th>Session</th><th>Subject</th><th>Purpose</th><th></th></tr>
       ${all
         .map(
-          (e, i) => `<tr class="${e.sem === p.sem ? "" : "other-sem"}">
+          (e, i) => `<tr class="${e.sem === p.sem ? "" : "other-sem"} ${e.id === editingId ? "editing" : ""}">
           <td>${i + 1}</td><td class="nowrap">${fmtDate(e.date)}</td><td class="nowrap">${esc(e.session)}</td>
           <td>${esc(courseName(e.sem, e.code))}${e.sem === p.sem ? "" : ` <span class="small">(Sem ${e.sem})</span>`}</td>
           <td>${esc(e.purpose)}${e.details ? `<br><span class="small">${esc(e.details)}</span>` : ""}</td>
-          <td><button class="btn small-btn" type="button" data-remove="${e.id}" title="Remove after acads update it on the LMS">Remove</button></td>
+          <td class="nowrap"><button class="btn small-btn" type="button" data-edit="${e.id}" ${busy}>Edit</button>
+            <button class="btn small-btn" type="button" data-remove="${e.id}" title="Remove after acads update it on the LMS" ${busy}>Remove</button></td>
         </tr>`
         )
         .join("")}
@@ -637,44 +721,110 @@ function renderExemptions() {
     <div class="btn-row tight"><button class="btn" type="button" id="exCopy">Copy list (for application)</button></div>`;
 }
 
-$("exForm").addEventListener("submit", (e) => {
+function setEditing(id) {
+  editingId = id;
+  const btn = $("exSubmit");
+  if (!id) {
+    btn.textContent = "Add Exemption";
+    $("exCancel").hidden = true;
+    $("exFormLegend").textContent = "Add an exemption";
+    $("exDetails").value = "";
+    $("exSession").value = "";
+    renderExemptions();
+    return;
+  }
+  const p = prof();
+  const x = p.exemptions.find((e) => e.id === id);
+  if (!x) return setEditing(null);
+  if (x.sem !== p.sem) {
+    p.sem = x.sem; // show that semester's subjects so the exemption's subject is in the list
+    save();
+    render();
+  }
+  $("exSubject").value = x.code;
+  $("exDate").value = x.date;
+  $("exSession").value = x.session;
+  $("exPurpose").value = x.purpose;
+  $("exDetails").value = x.details || "";
+  btn.textContent = "Save Changes";
+  $("exCancel").hidden = false;
+  $("exFormLegend").textContent = "Edit exemption";
+  renderExemptions();
+  $("exFormBox").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+$("exCancel").addEventListener("click", () => setEditing(null));
+
+$("exForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const p = prof();
   const entry = {
-    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     sem: p.sem,
     code: $("exSubject").value,
     date: $("exDate").value,
     session: $("exSession").value,
     purpose: $("exPurpose").value,
     details: $("exDetails").value.trim(),
-    added: new Date().toISOString(),
   };
   if (!entry.code || !entry.date || !entry.session || !entry.purpose) return;
-  if (p.exemptions.some((x) => x.sem === entry.sem && x.code === entry.code && x.date === entry.date && x.session === entry.session)) {
+  if (p.exemptions.some((x) => x.id !== editingId && slotKey(x) === slotKey(entry))) {
     appMsg("That exemption (same subject, date and session) is already in your list.", "warn");
     return;
   }
-  p.exemptions.push(entry);
-  save();
-  $("exDetails").value = "";
-  $("exSession").value = "";
-  showBannerAgain();
-  appMsg(`Exemption added for ${esc(courseName(entry.sem, entry.code))} on ${fmtDate(entry.date)}.`, "ok");
-  render();
+  const btn = $("exSubmit");
+  btn.disabled = true;
+  try {
+    if (editingId) {
+      const prev = p.exemptions.find((x) => x.id === editingId);
+      let updated = { ...prev, ...entry, updated: new Date().toISOString() };
+      if (p.session && prev?.remote) updated = { ...(await cloudApi("PUT", toPayload(entry), editingId)).item, remote: true };
+      p.exemptions = p.exemptions.map((x) => (x.id === editingId ? updated : x));
+      appMsg(`Exemption updated${p.session ? " online" : ""}.`, "ok");
+    } else {
+      let item = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...entry, added: new Date().toISOString() };
+      if (p.session) item = { ...(await cloudApi("POST", toPayload(entry))).item, remote: true };
+      p.exemptions.push(item);
+      showBannerAgain();
+      appMsg(`Exemption added for ${esc(courseName(entry.sem, entry.code))} on ${fmtDate(entry.date)}${p.session ? " and saved online" : ""}.`, "ok");
+    }
+    save();
+    editingId = null;
+    setEditing(null);
+    render();
+  } catch (err) {
+    appMsg(`Couldn't save: ${esc(err.message)}. Nothing was changed.`, "err");
+    renderExemptions();
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 $("exList").addEventListener("click", async (e) => {
+  const p = prof();
+  const target = e.target.closest("[data-edit],[data-remove]");
+  const tx = target && p.exemptions.find((v) => v.id === (target.dataset.edit || target.dataset.remove));
+  if (tx?.remote && !p.session) {
+    appMsg("This exemption is stored online for your PRN. Log out and log in with your LMS password to edit or remove it.", "warn");
+    return;
+  }
+  const ed = e.target.closest("[data-edit]");
+  if (ed) return setEditing(ed.dataset.edit);
   const rm = e.target.closest("[data-remove]");
   if (rm) {
-    const p = prof();
-    p.exemptions = p.exemptions.filter((x) => x.id !== rm.dataset.remove);
-    save();
-    render();
+    const x = p.exemptions.find((v) => v.id === rm.dataset.remove);
+    if (!x || !confirm(`Remove the exemption for ${courseName(x.sem, x.code)} on ${fmtDate(x.date)} (${x.session})?`)) return;
+    try {
+      if (p.session && x.remote) await cloudApi("DELETE", null, x.id);
+      p.exemptions = p.exemptions.filter((v) => v.id !== x.id);
+      if (editingId === x.id) setEditing(null);
+      save();
+      render();
+    } catch (err) {
+      appMsg(`Couldn't remove: ${esc(err.message)}.`, "err");
+    }
     return;
   }
   if (e.target.id === "exCopy") {
-    const p = prof();
     const lines = [...p.exemptions]
       .sort((a, b) => (a.date + a.session).localeCompare(b.date + b.session))
       .map((x, i) => `${i + 1}. ${fmtDate(x.date)} | ${x.session} | ${courseName(x.sem, x.code)} | ${x.purpose}${x.details ? ` - ${x.details}` : ""}`);
@@ -686,6 +836,10 @@ $("exList").addEventListener("click", async (e) => {
       appMsg(`Copy this list:<pre>${esc(text)}</pre>`, "info");
     }
   }
+});
+
+$("exCloud").addEventListener("click", (e) => {
+  if (e.target.id === "cloudRefresh") cloudPull();
 });
 
 /* =========================================================
@@ -735,6 +889,11 @@ async function fetchLms(username, password) {
 }
 
 function handleFetchResult(data) {
+  if (data.session) {
+    prof().session = data.session;
+    save();
+    cloudPull();
+  }
   if (!data.ok) {
     appMsg(`Couldn't fetch from the LMS: ${esc(data.error || "unknown error")}. You can still enter numbers by hand or use <b>Paste Table</b>.`, "err");
     return;
