@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>SIOM Attendance Tracker</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' fill='%23000080'/><path d='M3 8l3 3 7-7' stroke='white' stroke-width='2' fill='none'/></svg>" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700&family=Rajdhani:wght@500;600;700&display=swap" />
   <link rel="stylesheet" href="styles.css" />
   <script>
     try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem("siom-attendance-v2") || "{}").theme || "light"; } catch (e) { document.documentElement.dataset.theme = "light"; }
@@ -16,7 +19,12 @@
     <div class="window login-win">
       <div class="titlebar">
         <span class="tb-title">&#128274; SIOM Attendance Tracker &mdash; Log In</span>
-        <button class="tb-btn theme-toggle" type="button" title="Switch light / dark theme">Dark</button>
+        <select class="theme-select" aria-label="Theme" title="Choose a theme">
+          <option value="light">Retro Light</option>
+          <option value="dark">Retro Dark</option>
+          <option value="glass">Glass</option>
+          <option value="neon">Neon</option>
+        </select>
       </div>
       <div class="win-body">
         <div class="login-head">
@@ -81,7 +89,12 @@
     <div class="window app-win">
       <div class="titlebar">
         <span class="tb-title">&#128203; Attendance Tracker &mdash; <span id="tbPrn"></span></span>
-        <button class="tb-btn theme-toggle" type="button" title="Switch light / dark theme">Dark</button>
+        <select class="theme-select" aria-label="Theme" title="Choose a theme">
+          <option value="light">Retro Light</option>
+          <option value="dark">Retro Dark</option>
+          <option value="glass">Glass</option>
+          <option value="neon">Neon</option>
+        </select>
       </div>
 
       <div class="toolbar">
@@ -122,6 +135,11 @@
         <fieldset>
           <legend>Summary</legend>
           <div id="summary"></div>
+        </fieldset>
+
+        <fieldset id="chartsBox">
+          <legend>At a glance</legend>
+          <div id="charts"></div>
         </fieldset>
 
         <h2 class="sec">Subjects</h2>

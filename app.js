@@ -125,16 +125,18 @@ const pendingForSem = (p = prof()) => p.exemptions.filter((e) => e.sem === p.sem
    Theme
    ========================================================= */
 
+const THEMES = { light: "Retro Light", dark: "Retro Dark", glass: "Glass", neon: "Neon" };
 function applyTheme() {
+  if (!THEMES[store.theme]) store.theme = "light";
   document.documentElement.dataset.theme = store.theme;
-  const label = `Theme: ${store.theme === "dark" ? "Dark" : "Light"}`;
+  const label = `Theme: ${THEMES[store.theme]}`;
   $("themeLabelLogin").textContent = label;
   $("themeLabelApp").textContent = label;
-  document.querySelectorAll(".theme-toggle").forEach((b) => (b.textContent = store.theme === "dark" ? "Light" : "Dark"));
+  document.querySelectorAll(".theme-select").forEach((sel) => (sel.value = store.theme));
 }
-document.querySelectorAll(".theme-toggle").forEach((b) =>
-  b.addEventListener("click", () => {
-    store.theme = store.theme === "dark" ? "light" : "dark";
+document.querySelectorAll(".theme-select").forEach((sel) =>
+  sel.addEventListener("change", (e) => {
+    store.theme = e.target.value;
     save();
     applyTheme();
   })
@@ -314,6 +316,7 @@ function showBannerAgain() {
 }
 
 function renderSummary() {
+  renderCharts();
   const p = prof();
   const list = trackable(p);
   const tot = { a: 0, h: 0, ea: 0 };
@@ -478,6 +481,115 @@ $("logoutBtn").addEventListener("click", () => {
   $("lPrn").value = "";
   renderLogin();
 });
+
+/* =========================================================
+   Charts ("At a glance")
+   ========================================================= */
+
+const shortName = (n, max = 30) => (n.length > max ? n.slice(0, max - 1).trimEnd() + "…" : n);
+
+function renderCharts() {
+  const p = prof();
+  const rows = trackable(p).map((c) => {
+    const rec = p.records[recKey(c.code)];
+    return { c, r: calc(c, rec), x: calc(c, rec, exemptCount(c.code)) };
+  });
+  const host = $("charts");
+  const held = rows.reduce((s, d) => s + d.r.held, 0);
+  if (!rows.length || !held) {
+    host.innerHTML = `<p class="small">Charts appear here once you have attendance numbers &mdash; fetch from the LMS or type them into the subject cards.</p>`;
+    return;
+  }
+  const att = rows.reduce((s, d) => s + d.r.attended, 0);
+  const exUsed = rows.reduce((s, d) => s + d.x.used, 0);
+  const absent = held - att - exUsed;
+  const pc = (n) => (n / held) * 100;
+  const pctLms = ((att / held) * 100).toFixed(1);
+  const pctEx = (((att + exUsed) / held) * 100).toFixed(1);
+
+  // 1. Overall split of classes held
+  const overall = `
+    <div class="chart">
+      <h3 class="chart-title">Classes held this semester</h3>
+      <div class="hero">
+        <span class="hero-num">${pctLms}%</span>
+        ${exUsed ? `<span class="hero-arrow">&rarr;</span><span class="hero-num ex">${pctEx}%</span><span class="small">with exemptions</span>` : `<span class="small">attendance as per LMS</span>`}
+      </div>
+      <div class="stack" role="img" aria-label="${att} attended, ${exUsed} absent but exempted, ${absent} absent, of ${held} held">
+        <span class="stack-seg fill-safe" style="width:${pc(att)}%" title="Attended: ${att}"></span>
+        ${exUsed ? `<span class="stack-seg fill-ex" style="width:${pc(exUsed)}%" title="Absent, exemption logged: ${exUsed}"></span>` : ""}
+        ${absent ? `<span class="stack-seg fill-lost" style="width:${pc(absent)}%" title="Absent: ${absent}"></span>` : ""}
+      </div>
+      <div class="legend">
+        <span><i class="key fill-safe"></i>Attended <b>${att}</b></span>
+        <span><i class="key fill-ex"></i>Absent, exempted <b>${exUsed}</b></span>
+        <span><i class="key fill-lost"></i>Absent <b>${absent}</b></span>
+        <span class="small">of ${held} held</span>
+      </div>
+    </div>`;
+
+  // 2. Attendance % by subject vs the 75% line
+  const withData = rows.filter((d) => d.r.held);
+  const pctRows = withData
+    .sort((a, b) => a.r.pct - b.r.pct)
+    .map(({ c, r, x }) => {
+      const extra = Math.max(0, x.pct - r.pct);
+      const val = extra ? `${Math.round(r.pct)}% &rarr; ${Math.round(x.pct)}%` : `${Math.round(r.pct)}%`;
+      return `<div class="crow" title="${esc(c.name)}: ${r.attended}/${r.held} (${r.pct.toFixed(1)}%)${extra ? `, ${x.pct.toFixed(1)}% with exemptions` : ""}">
+        <span class="clabel">${esc(shortName(c.name))}</span>
+        <span class="track">
+          <span class="fill fill-${r.status}" style="width:${r.pct}%"></span>
+          ${extra ? `<span class="fill fill-ex" style="width:${extra}%"></span>` : ""}
+          <span class="line75" style="left:75%"></span>
+        </span>
+        <span class="cval">${val} <span class="tag st-${x.status}">${STATUS_LABEL[x.status]}</span></span>
+      </div>`;
+    })
+    .join("");
+  const pctChart = `
+    <div class="chart">
+      <h3 class="chart-title">Attendance by subject <span class="small">(lowest first)</span></h3>
+      <div class="crows">${pctRows}</div>
+      <div class="legend">
+        <span><i class="key fill-safe"></i>As per LMS (colour = status)</span>
+        <span><i class="key fill-ex"></i>Added by exemptions</span>
+        <span><i class="key key-line"></i>75% minimum</span>
+      </div>
+    </div>`;
+
+  // 3. Leave meter: allowed absences per subject
+  const leaveRows = rows
+    .map(({ c, r, x }) => {
+      const cells = [];
+      const missedNow = x.missed; // absences still counted after exemptions
+      for (let i = 0; i < Math.max(r.maxMiss, missedNow + x.used); i++) {
+        let cls = "cell-free";
+        if (i < missedNow) cls = i < r.maxMiss ? "cell-used" : "cell-over";
+        else if (i < missedNow + x.used) cls = "cell-ex";
+        cells.push(`<i class="cell ${cls}"></i>`);
+      }
+      const left = x.canMiss < 0 ? `<b class="st-lost">over by ${-x.canMiss}</b>` : `<b>${x.canMiss}</b> left`;
+      return `<div class="crow" title="${esc(c.name)}: ${r.maxMiss} absences allowed, ${missedNow} counted, ${x.used} covered by exemptions">
+        <span class="clabel">${esc(shortName(c.name))}</span>
+        <span class="cells">${cells.join("")}</span>
+        <span class="cval">${left}</span>
+      </div>`;
+    })
+    .join("");
+  const leaveChart = `
+    <div class="chart">
+      <h3 class="chart-title">Leaves left <span class="small">(one square = one class you may miss)</span></h3>
+      <div class="crows">${leaveRows}</div>
+      <div class="legend">
+        <span><i class="key cell cell-used"></i>Absence counted</span>
+        <span><i class="key cell cell-ex"></i>Covered by exemption</span>
+        <span><i class="key cell cell-free"></i>Still allowed</span>
+        <span><i class="key cell cell-over"></i>Over the limit</span>
+      </div>
+    </div>`;
+
+  host.innerHTML = overall + pctChart + leaveChart;
+}
 
 /* =========================================================
    Exemptions
