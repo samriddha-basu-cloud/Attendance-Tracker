@@ -3,81 +3,181 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#1e1b4b" />
   <title>SIOM Attendance Tracker</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%234f46e5'/><path d='M18 33l9 9 19-20' stroke='white' stroke-width='7' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' fill='%23000080'/><path d='M3 8l3 3 7-7' stroke='white' stroke-width='2' fill='none'/></svg>" />
   <link rel="stylesheet" href="styles.css" />
+  <script>
+    try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem("siom-attendance-v2") || "{}").theme || "light"; } catch (e) { document.documentElement.dataset.theme = "light"; }
+  </script>
 </head>
 <body>
-  <header class="top">
-    <div class="wrap">
-      <div class="brand">
-        <span class="logo" aria-hidden="true">✓</span>
-        <div>
-          <h1>Attendance Tracker</h1>
-          <p class="sub">SIOM Nashik · MBA (Operations Management)</p>
-        </div>
+  <!-- ============ LOGIN ============ -->
+  <div id="loginView" class="desk" hidden>
+    <div class="window login-win">
+      <div class="titlebar">
+        <span class="tb-title">&#128274; SIOM Attendance Tracker &mdash; Log In</span>
+        <button class="tb-btn theme-toggle" type="button" title="Switch light / dark theme">Dark</button>
       </div>
-      <div class="pickers">
-        <label>Batch
-          <select id="batch"></select>
-        </label>
-        <label>Semester
-          <select id="sem"></select>
-        </label>
+      <div class="win-body">
+        <div class="login-head">
+          <div class="big-icon" aria-hidden="true">&#128203;</div>
+          <div>
+            <h1>Attendance Tracker</h1>
+            <p>Symbiosis Institute of Operations Management, Nashik</p>
+          </div>
+        </div>
+
+        <div class="notice">
+          <b>For MBA (Operations Management) batches 2025&ndash;27 and 2026&ndash;28 only.</b>
+          Credits and subjects are taken from these two programme structures.
+        </div>
+
+        <form id="loginForm" autocomplete="off">
+          <table class="form-grid">
+            <tr>
+              <td><label for="lPrn">PRN / LMS ID:</label></td>
+              <td><input id="lPrn" inputmode="numeric" placeholder="e.g. 25020741055" required /></td>
+            </tr>
+            <tr>
+              <td><label for="lPass">LMS Password:</label></td>
+              <td><input id="lPass" type="password" autocomplete="off" placeholder="Needed only to fetch from LMS" /></td>
+            </tr>
+            <tr>
+              <td><label for="lBatch">Batch:</label></td>
+              <td><select id="lBatch"></select></td>
+            </tr>
+            <tr>
+              <td><label for="lSem">Semester:</label></td>
+              <td><select id="lSem"></select></td>
+            </tr>
+          </table>
+
+          <div class="pw-note">
+            &#128737; <b>Your password is not saved anywhere</b> &mdash; not in this browser and not on our server.
+            It is sent once to lms.siom.in to fetch your attendance, then thrown away.
+          </div>
+
+          <div class="btn-row">
+            <button type="submit" class="btn default" id="loginBtn">Log In &amp; Fetch Attendance</button>
+            <button type="button" class="btn" id="offlineBtn">Continue Without Fetching</button>
+          </div>
+          <div id="loginMsg" class="msg" hidden></div>
+        </form>
+
+        <fieldset id="savedBox" hidden>
+          <legend>Saved sessions on this device</legend>
+          <div id="savedList"></div>
+        </fieldset>
+      </div>
+      <div class="statusbar">
+        <span>Sessions are saved per PRN on this device.</span>
+        <span id="themeLabelLogin"></span>
       </div>
     </div>
-  </header>
+  </div>
 
-  <main class="wrap">
-    <section class="summary" id="summary"></section>
-
-    <section class="card sync">
-      <div class="sync-head">
-        <h2>Sync from LMS</h2>
-        <span class="muted small" id="lastSync"></span>
+  <!-- ============ APP ============ -->
+  <div id="appView" class="desk" hidden>
+    <div class="window app-win">
+      <div class="titlebar">
+        <span class="tb-title">&#128203; Attendance Tracker &mdash; <span id="tbPrn"></span></span>
+        <button class="tb-btn theme-toggle" type="button" title="Switch light / dark theme">Dark</button>
       </div>
-      <form id="syncForm" autocomplete="on">
-        <div class="row">
-          <input id="username" name="username" placeholder="LMS ID (PRN)" autocomplete="username" inputmode="numeric" required />
-          <input id="password" name="password" type="password" placeholder="Password" autocomplete="current-password" required />
-          <button type="submit" class="btn primary" id="syncBtn">Fetch attendance</button>
+
+      <div class="toolbar">
+        <span class="tool-info"><b id="tbBatch"></b></span>
+        <label class="tool-info">Semester <select id="semSel"></select></label>
+        <span class="spacer"></span>
+        <button class="btn" id="syncOpen" type="button">&#8635; Fetch from LMS</button>
+        <button class="btn" id="pasteOpen" type="button">&#128203; Paste Table</button>
+        <button class="btn" id="logoutBtn" type="button">Log Out</button>
+      </div>
+
+      <div class="win-body">
+        <div id="banner" class="banner" hidden></div>
+
+        <fieldset id="syncBox" hidden>
+          <legend>Fetch from LMS</legend>
+          <form id="syncForm" autocomplete="off" class="inline-form">
+            <label>Password <input id="sPass" type="password" autocomplete="off" required /></label>
+            <button class="btn default" type="submit" id="syncBtn">Fetch</button>
+            <button class="btn" type="button" data-close="syncBox">Cancel</button>
+          </form>
+          <p class="small">Your password is not saved anywhere. It is used for this one request only.</p>
+        </fieldset>
+
+        <fieldset id="pasteBox" hidden>
+          <legend>Paste attendance table</legend>
+          <p class="small">Open the LMS attendance report, select the whole table, copy it and paste it below.</p>
+          <textarea id="pasteText" rows="6" placeholder="Paste here..."></textarea>
+          <div class="btn-row">
+            <button class="btn default" id="pasteBtn" type="button">Read Table</button>
+            <button class="btn" type="button" data-close="pasteBox">Cancel</button>
+          </div>
+        </fieldset>
+
+        <div id="appMsg" class="msg" hidden></div>
+        <fieldset id="importPanel" hidden></fieldset>
+
+        <fieldset>
+          <legend>Summary</legend>
+          <div id="summary"></div>
+        </fieldset>
+
+        <h2 class="sec">Subjects</h2>
+        <p class="small sec-note">
+          <span>Each card shows your numbers <b>as per LMS</b> and <b>with your logged exemptions</b> counted as present.</span>
+          <label class="chk"><input type="checkbox" id="showProjects" /> Show projects / internship</label>
+        </p>
+        <div id="subjects" class="subjects"></div>
+
+        <h2 class="sec" id="exemptions">Exemptions Log</h2>
+        <fieldset>
+          <legend>Add an exemption</legend>
+          <form id="exForm" class="ex-form">
+            <label>Subject <select id="exSubject" required></select></label>
+            <label>Date <input id="exDate" type="date" required /></label>
+            <label>Session <select id="exSession" required></select></label>
+            <label>Purpose <select id="exPurpose" required></select></label>
+            <label class="wide">Details (optional) <input id="exDetails" maxlength="120" placeholder="e.g. Inter-college case competition at IIM" /></label>
+            <div class="btn-row wide"><button class="btn default" type="submit">Add Exemption</button></div>
+          </form>
+        </fieldset>
+        <fieldset>
+          <legend>Your exemptions (<span id="exCount">0</span>)</legend>
+          <div id="exList"></div>
+          <p class="small">
+            When the academic department updates an exemption, it shows up as <b>Present</b> on the LMS.
+            Remove it from this list after that, so it isn't counted twice.
+          </p>
+        </fieldset>
+        <div class="disclaimer">
+          <b>Note:</b> Exemptions you log here may or may not be considered by the Academics Department.
+          The "with exemptions" figures are only an estimate until the department updates your attendance on the LMS.
         </div>
-        <p class="muted small">Your password goes straight to lms.siom.in through this site's server for one request and is never saved. Only your ID is remembered on this device.</p>
-      </form>
-      <details class="paste">
-        <summary>Or paste the attendance table</summary>
-        <p class="muted small">Open the LMS attendance report, select the whole table, copy it and paste it here.</p>
-        <textarea id="pasteBox" rows="6" placeholder="Paste the copied table here…"></textarea>
-        <button class="btn" id="pasteBtn" type="button">Read pasted table</button>
-      </details>
-      <div id="syncMsg" class="msg" hidden></div>
-    </section>
 
-    <section id="importPanel" class="card import" hidden></section>
+        <fieldset id="electivesBox">
+          <legend>Electives this semester</legend>
+          <div id="electives"></div>
+        </fieldset>
 
-    <section>
-      <div class="section-head">
-        <h2>Subjects</h2>
-        <label class="toggle small"><input type="checkbox" id="showProjects" /> Show projects / internship</label>
+        <fieldset>
+          <legend>How the numbers are worked out</legend>
+          <ul class="rules">
+            <li>Each credit = 10 sessions: <b>3 credits = 30</b> classes, <b>2 credits = 20</b>, 1 credit = 10.</li>
+            <li>SIU needs at least <b>75%</b> in every course to sit the end-semester exam: <b>23 of 30</b>, <b>15 of 20</b>, <b>8 of 10</b>.</li>
+            <li>So you can miss at most 7 classes of a 3-credit subject and 5 of a 2-credit subject in the whole term.</li>
+            <li>Each exemption turns one absence in that subject into a present.</li>
+          </ul>
+        </fieldset>
       </div>
-      <div id="subjects" class="subjects"></div>
-    </section>
-
-    <section class="card electives" id="electivesCard"></section>
-
-    <section class="card policy">
-      <h2>How this is worked out</h2>
-      <ul>
-        <li>Each credit is 10 sessions: a <b>3-credit</b> subject has <b>30</b> classes, a <b>2-credit</b> subject <b>20</b>, a 1-credit subject 10.</li>
-        <li>SIU requires at least <b>75%</b> attendance in every course to sit the end-semester exam: <b>23 of 30</b>, <b>15 of 20</b>, <b>8 of 10</b>.</li>
-        <li>So you can miss at most 7 classes of a 3-credit subject and 5 of a 2-credit subject across the whole term.</li>
-        <li>Credits come from the official SIU programme structures for 2025–27 and 2026–28. You can change the planned sessions on any subject if your timetable differs.</li>
-      </ul>
-    </section>
-  </main>
-
-  <footer class="wrap foot muted small">Data stays in this browser. Not an official SIOM/SIU tool.</footer>
+      <div class="statusbar">
+        <span id="sbSync">Not synced yet</span>
+        <span id="themeLabelApp"></span>
+      </div>
+    </div>
+    <p class="foot">Not an official SIOM / SIU tool &middot; Best viewed at any resolution</p>
+  </div>
 
   <script type="module" src="app.js"></script>
 </body>
