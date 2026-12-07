@@ -1,11 +1,13 @@
 import { BATCHES, POLICY } from "./data.js";
 
 /* =========================================================
-   Storage: one profile per PRN. The password is never stored.
+   Constants
    ========================================================= */
 
-const STORE_KEY = "siom-attendance-v2";
+const LS_KEY = "siom-attendance-v2"; // saved sessions (localStorage)
+const SS_KEY = "siom-attendance-temp"; // unsaved sessions, cleared when the tab closes (sessionStorage)
 const $ = (id) => document.getElementById(id);
+const $$ = (sel) => document.querySelectorAll(sel);
 
 const SESSIONS = [
   "09:30 am to 11:00 am",
@@ -19,7 +21,6 @@ const SESSIONS = [
   "06:15 pm to 07:00 pm",
   "07:00 pm to 08:30 pm",
 ];
-
 const PURPOSES = [
   "Institute event / committee duty",
   "Club activity",
@@ -30,37 +31,49 @@ const PURPOSES = [
   "Medical",
   "Other",
 ];
+const THEMES = { light: "Retro Light", dark: "Retro Dark", glass: "Glass", neon: "Neon" };
+const STATUS_LABEL = { idle: "No data", safe: "Safe", warn: "Caution", critical: "No more leaves", lost: "Short" };
 
-function loadStore() {
-  let s = {};
+/* =========================================================
+   Storage. Password is never stored anywhere.
+   ========================================================= */
+
+function readJSON(storage, key) {
   try {
-    s = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
+    return JSON.parse(storage.getItem(key) || "{}");
   } catch {
-    s = {};
+    return {};
   }
-  return { theme: "light", current: null, profiles: {}, ...s };
+}
+function loadStore() {
+  const ls = readJSON(localStorage, LS_KEY);
+  const ss = readJSON(sessionStorage, SS_KEY);
+  const profiles = {};
+  for (const [k, v] of Object.entries(ls.profiles || {})) profiles[k] = { ...v, saved: true };
+  for (const [k, v] of Object.entries(ss.profiles || {})) if (!profiles[k]) profiles[k] = { ...v, saved: v.saved === false ? false : undefined };
+  return { theme: ls.theme || "light", tab: ss.tab || "dash", current: ss.current ?? ls.current ?? null, profiles };
 }
 let store = loadStore();
+
 function save() {
+  const saved = {},
+    temp = {};
+  for (const [k, v] of Object.entries(store.profiles)) (v.saved === true ? saved : temp)[k] = v;
+  const cur = store.current;
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify(store));
+    localStorage.setItem(LS_KEY, JSON.stringify({ theme: store.theme, current: cur && saved[cur] ? cur : null, profiles: saved }));
   } catch {
-    /* storage unavailable: keep working in memory */
+    /* storage unavailable */
+  }
+  try {
+    sessionStorage.setItem(SS_KEY, JSON.stringify({ tab: store.tab, current: cur, profiles: temp }));
+  } catch {
+    /* storage unavailable */
   }
 }
 
-const newProfile = (batch, sem) => ({
-  batch,
-  sem,
-  electives: {}, // "sem" -> [codes]
-  records: {}, // "sem:code" -> { attended, held, planned, log }
-  exemptions: [], // { id, sem, code, date, session, purpose, details, added }
-  lastSync: null,
-});
-
+const newProfile = (batch, sem) => ({ batch, sem, electives: {}, records: {}, exemptions: [], lastSync: null, session: null, saved: undefined });
 const prof = () => store.profiles[store.current];
-let pendingImport = null;
-let bannerHidden = false;
 
 /* =========================================================
    Helpers
@@ -70,29 +83,38 @@ const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
 const classes = (n) => `${n} class${n === 1 ? "" : "es"}`;
 const batchOf = (p = prof()) => BATCHES[p.batch];
-const semData = (p = prof()) => batchOf(p).semesters[p.sem];
+const semData = (p = prof(), sem = p.sem) => batchOf(p).semesters[sem];
 const recKey = (code, p = prof()) => `${p.sem}:${code}`;
 const fmtDate = (iso) => {
   const d = new Date(iso + "T00:00:00");
   return isNaN(d) ? iso : d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
 };
+const fmtShort = (iso) => {
+  const d = new Date(iso + "T00:00:00");
+  return isNaN(d) ? iso : d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
+};
+const shortSession = (s) => s.replace(/ to /, "–").replace(/ (am|pm)/g, "$1");
+const shortName = (n, max = 30) => (n.length > max ? n.slice(0, max - 1).trimEnd() + "…" : n);
+const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 
 function guessSemester(batchId, now = new Date()) {
-  // Semesters 1 & 3 run roughly Jun–Oct, 2 & 4 roughly Nov–May.
-  const start = BATCHES[batchId].startYear;
+  const start = BATCHES[batchId].startYear; // Sem 1 & 3 ≈ Jun–Oct, Sem 2 & 4 ≈ Nov–May
   const months = (now.getFullYear() - start) * 12 + (now.getMonth() - 5);
   if (months < 0) return 1;
-  const sem = Math.floor(months / 12) * 2 + (months % 12 < 5 ? 1 : 2);
-  return Math.min(4, Math.max(1, sem));
+  return Math.min(4, Math.max(1, Math.floor(months / 12) * 2 + (months % 12 < 5 ? 1 : 2)));
 }
 const batchFromPrn = (prn) => (/^26/.test(prn) ? "2026-2028" : /^25/.test(prn) ? "2025-2027" : null);
 
-function activeCourses(p = prof()) {
-  const sd = semData(p);
-  const picked = new Set(p.electives[p.sem] || []);
+function activeCourses(p = prof(), sem = p.sem) {
+  const sd = semData(p, sem);
+  const picked = new Set(p.electives[sem] || []);
   return [...sd.core, ...sd.electives.filter((e) => picked.has(e.code)).map((e) => ({ ...e, elective: true }))];
 }
-const trackable = (p = prof()) => activeCourses(p).filter((c) => c.track && c.credits > 0);
+const trackable = (p = prof(), sem = p.sem) => activeCourses(p, sem).filter((c) => c.track && c.credits > 0);
+function courseName(sem, code, p = prof()) {
+  const sd = semData(p, sem);
+  return [...sd.core, ...sd.electives].find((c) => c.code === code)?.name || code;
+}
 
 export function calc(course, rec = {}, exempt = 0) {
   const planned = Number(rec.planned) > 0 ? Number(rec.planned) : course.credits * POLICY.sessionsPerCredit;
@@ -116,39 +138,102 @@ export function calc(course, rec = {}, exempt = 0) {
   else status = "safe";
   return { planned, attended, held, required, maxMiss, missed, canMiss, remaining, needMore, pct, catchUp, status, used };
 }
-
-const STATUS_LABEL = { idle: "NO DATA", safe: "SAFE", warn: "CAUTION", critical: "NO MORE LEAVES", lost: "SHORT" };
 const exemptCount = (code, p = prof()) => p.exemptions.filter((e) => e.sem === p.sem && e.code === code).length;
-const pendingForSem = (p = prof()) => p.exemptions.filter((e) => e.sem === p.sem);
 
 /* =========================================================
-   Theme
+   Dialogs
    ========================================================= */
 
-const THEMES = { light: "Retro Light", dark: "Retro Dark", glass: "Glass", neon: "Neon" };
+function confirmBox(title, html, okLabel = "OK") {
+  return new Promise((resolve) => {
+    const d = $("confirmDialog");
+    $("cfTitle").textContent = title;
+    $("cfMsg").innerHTML = html;
+    $("cfOk").textContent = okLabel;
+    const done = (v) => {
+      d.close();
+      resolve(v);
+    };
+    $("cfOk").onclick = () => done(true);
+    $("cfCancel").onclick = () => done(false);
+    d.oncancel = (e) => {
+      e.preventDefault();
+      done(false);
+    };
+    d.showModal();
+    $("cfCancel").focus();
+  });
+}
+document.addEventListener("click", (e) => {
+  const c = e.target.closest("[data-dlg-close]");
+  if (c) $(c.dataset.dlgClose).close();
+});
+
+function askToSave() {
+  const p = prof();
+  if (!p || p.saved !== undefined) return;
+  const d = $("saveDialog");
+  const decide = (v) => {
+    p.saved = v;
+    save();
+    d.close();
+    renderSessionInfo();
+    toast(v ? "Session saved on this device." : "Not saved. It will be cleared when you close this tab.", "ok");
+  };
+  $("saveYes").onclick = () => decide(true);
+  $("saveNo").onclick = () => decide(false);
+  d.oncancel = (e) => {
+    e.preventDefault();
+    decide(false);
+  };
+  d.showModal();
+}
+
+/* =========================================================
+   Theme + messages
+   ========================================================= */
+
 function applyTheme() {
   if (!THEMES[store.theme]) store.theme = "light";
   document.documentElement.dataset.theme = store.theme;
-  const label = `Theme: ${THEMES[store.theme]}`;
-  $("themeLabelLogin").textContent = label;
-  $("themeLabelApp").textContent = label;
-  document.querySelectorAll(".theme-select").forEach((sel) => (sel.value = store.theme));
+  $$(".theme-select").forEach((s) => (s.value = store.theme));
+  $("sbTheme").textContent = THEMES[store.theme];
 }
-document.querySelectorAll(".theme-select").forEach((sel) =>
-  sel.addEventListener("change", (e) => {
+$$(".theme-select").forEach((s) =>
+  s.addEventListener("change", (e) => {
     store.theme = e.target.value;
     save();
     applyTheme();
   })
 );
 
+let msgTimer = null;
+function toast(html, kind = "info", sticky = false) {
+  const el = $("appMsg");
+  clearTimeout(msgTimer);
+  if (!html) {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  el.className = `msg ${kind}`;
+  el.innerHTML = `<span>${html}</span><button class="msg-x" type="button" aria-label="Dismiss">&times;</button>`;
+  el.querySelector(".msg-x").onclick = () => (el.hidden = true);
+  if (!sticky && kind === "ok") msgTimer = setTimeout(() => (el.hidden = true), 5000);
+}
+function loginMsg(html, kind = "info") {
+  const el = $("loginMsg");
+  el.hidden = !html;
+  el.className = `msg ${kind}`;
+  el.innerHTML = html;
+}
+
 /* =========================================================
    Login view
    ========================================================= */
 
-function fillSemOptions(sel, value) {
-  sel.innerHTML = [1, 2, 3, 4].map((n) => `<option value="${n}" ${n === value ? "selected" : ""}>Semester ${n}</option>`).join("");
-}
+const fillSem = (sel, v, short = false) =>
+  (sel.innerHTML = [1, 2, 3, 4].map((n) => `<option value="${n}" ${n === v ? "selected" : ""}>${short ? n : `Semester ${n}`}</option>`).join(""));
 
 function renderLogin() {
   $("loginView").hidden = false;
@@ -158,46 +243,40 @@ function renderLogin() {
     b.innerHTML = Object.entries(BATCHES)
       .map(([id, v]) => `<option value="${id}">${v.label.replace("MBA (OM) ", "")}</option>`)
       .join("");
-    fillSemOptions($("lSem"), guessSemester(b.value));
+    fillSem($("lSem"), guessSemester(b.value));
   }
-  const saved = Object.entries(store.profiles);
+  const saved = Object.entries(store.profiles).filter(([, p]) => p.saved === true);
   $("savedBox").hidden = !saved.length;
   $("savedList").innerHTML = saved
     .map(
       ([prn, p]) => `<div class="saved-row">
-        <span><b>${esc(prn)}</b> &middot; ${esc(p.batch)} &middot; Sem ${p.sem}${p.lastSync ? ` &middot; synced ${new Date(p.lastSync).toLocaleDateString("en-IN")}` : ""}</span>
-        <span class="btn-row tight">
-          <button class="btn" type="button" data-resume="${esc(prn)}">Continue</button>
-          <button class="btn" type="button" data-forget="${esc(prn)}">Forget</button>
-        </span>
+        <span><b>${esc(prn)}</b> <span class="muted small">${esc(p.batch)} &middot; Sem ${p.sem}</span></span>
+        <span class="row"><button class="btn sm primary" type="button" data-resume="${esc(prn)}">Continue</button>
+        <button class="btn sm" type="button" data-forget="${esc(prn)}">Forget</button></span>
       </div>`
     )
     .join("");
-  $("lPrn").focus();
 }
 
 $("lPrn").addEventListener("input", (e) => {
   const prn = e.target.value.trim();
   const existing = store.profiles[prn];
   const batch = existing?.batch || batchFromPrn(prn);
-  if (batch && $("lBatch").value !== batch) {
+  if (batch) {
     $("lBatch").value = batch;
-    fillSemOptions($("lSem"), existing?.sem || guessSemester(batch));
-  } else if (existing) {
-    fillSemOptions($("lSem"), existing.sem);
+    fillSem($("lSem"), existing?.sem || guessSemester(batch));
   }
 });
-$("lBatch").addEventListener("change", (e) => fillSemOptions($("lSem"), guessSemester(e.target.value)));
+$("lBatch").addEventListener("change", (e) => fillSem($("lSem"), guessSemester(e.target.value)));
 
-$("savedList").addEventListener("click", (e) => {
+$("savedList").addEventListener("click", async (e) => {
   const r = e.target.closest("[data-resume]");
   const f = e.target.closest("[data-forget]");
   if (r) {
     store.current = r.dataset.resume;
     save();
     startApp();
-  } else if (f) {
-    if (!confirm(`Remove all saved data for ${f.dataset.forget} from this device?`)) return;
+  } else if (f && (await confirmBox("Forget session", `Remove all data saved on this device for <b>${esc(f.dataset.forget)}</b>?<br><span class="small muted">Online exemptions stay safe on the server.</span>`, "Forget"))) {
     delete store.profiles[f.dataset.forget];
     save();
     renderLogin();
@@ -213,101 +292,131 @@ function signIn() {
   const batch = $("lBatch").value;
   const sem = Number($("lSem").value);
   if (!store.profiles[prn]) store.profiles[prn] = newProfile(batch, sem);
-  const p = store.profiles[prn];
-  p.batch = batch;
-  p.sem = sem;
+  Object.assign(store.profiles[prn], { batch, sem });
   store.current = prn;
   save();
   return prn;
-}
-function loginMsg(text, kind = "info") {
-  const el = $("loginMsg");
-  el.hidden = !text;
-  el.className = `msg ${kind}`;
-  el.innerHTML = text;
 }
 
 $("offlineBtn").addEventListener("click", () => {
   if (!signIn()) return;
   $("lPass").value = "";
   startApp();
+  askToSave();
 });
 
 $("loginForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const pass = $("lPass").value;
-  if (!pass) {
-    loginMsg("Type your LMS password to fetch attendance, or choose <b>Continue Without Fetching</b>.", "warn");
-    return;
-  }
+  if (!pass) return loginMsg("Type your LMS password to fetch attendance, or choose <b>Continue without fetching</b>.", "warn");
   const prn = signIn();
   if (!prn) return;
   const btn = $("loginBtn");
   btn.disabled = true;
-  btn.textContent = "Connecting to LMS...";
-  loginMsg("Signing in to lms.siom.in, please wait...");
+  btn.textContent = "Connecting to LMS…";
+  loginMsg("Signing in to lms.siom.in…");
   const result = await fetchLms(prn, pass);
   $("lPass").value = "";
   btn.disabled = false;
-  btn.innerHTML = "Log In &amp; Fetch Attendance";
+  btn.innerHTML = "Log in &amp; fetch attendance";
   loginMsg("");
   startApp();
   handleFetchResult(result);
+  askToSave();
 });
 
 /* =========================================================
-   App view
+   App shell
    ========================================================= */
+
+let bannerHidden = false;
+const openNums = new Set(); // subject cards with the number editor open
 
 function startApp() {
   if (!prof()) return renderLogin();
   pendingImport = null;
-  bannerHidden = sessionStorage.getItem(`banner-${store.current}`) === "1";
   editingId = null;
   cloudState = "local";
   cloudNote = "";
+  bannerHidden = sessionStorage.getItem(`banner-${store.current}`) === "1";
   $("loginView").hidden = true;
   $("appView").hidden = false;
+  setTab(store.tab || "dash", false);
   render();
   window.scrollTo(0, 0);
   if (prof().session) cloudPull();
 }
 
+function setTab(tab, scroll = true) {
+  if (!["dash", "ex", "setup"].includes(tab)) tab = "dash";
+  store.tab = tab;
+  save();
+  $$(".tab").forEach((t) => t.setAttribute("aria-selected", String(t.dataset.tab === tab)));
+  $$(".tabpanel").forEach((p) => (p.hidden = p.id !== `tab-${tab}`));
+  if (scroll) document.querySelector(".tabs").scrollIntoView({ block: "nearest" });
+}
+$$(".tab").forEach((t) => t.addEventListener("click", () => setTab(t.dataset.tab)));
+document.addEventListener("click", (e) => {
+  const g = e.target.closest("[data-goto]");
+  if (g) {
+    e.preventDefault();
+    setTab(g.dataset.goto);
+  }
+});
+
 function render() {
   const p = prof();
   $("tbPrn").textContent = `PRN ${store.current}`;
   $("tbBatch").textContent = batchOf(p).label;
-  fillSemOptions($("semSel"), p.sem);
-  $("sbSync").textContent = p.lastSync ? `Last fetched from LMS: ${new Date(p.lastSync).toLocaleString("en-IN")}` : "Not fetched from LMS yet";
+  fillSem($("semSel"), p.sem, true);
+  $("sbSync").textContent = p.lastSync ? `Fetched ${new Date(p.lastSync).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}` : "Not fetched from LMS yet";
+  $("showProjects").checked = !!p.showProjects;
   renderBanner();
-  renderSummary();
-  renderSubjects();
-  renderExemptionForm();
+  renderNumbers();
   renderExemptions();
   renderElectives();
+  renderSessionInfo();
   renderImport();
 }
-
-function appMsg(text, kind = "info") {
-  const el = $("appMsg");
-  el.hidden = !text;
-  el.className = `msg ${kind}`;
-  el.innerHTML = text;
+function renderNumbers() {
+  renderTiles();
+  renderCharts();
+  renderSubjects();
 }
+
+$("semSel").addEventListener("change", (e) => {
+  prof().sem = Number(e.target.value);
+  save();
+  render();
+});
+$("showProjects").addEventListener("change", (e) => {
+  prof().showProjects = e.target.checked;
+  save();
+  renderSubjects();
+});
+$("logoutBtn").addEventListener("click", () => {
+  const p = prof();
+  if (p) {
+    p.session = null; // the next login needs the LMS password to reach online data
+    if (p.saved !== true) delete store.profiles[store.current]; // unsaved sessions don't outlive the login
+  }
+  store.current = null;
+  save();
+  $("lPrn").value = "";
+  renderLogin();
+});
+
+/* ---------- banner ---------- */
 
 function renderBanner() {
   const el = $("banner");
   const n = prof().exemptions.length;
-  if (!n || bannerHidden) {
-    el.hidden = true;
-    return;
-  }
+  if (!n || bannerHidden) return void (el.hidden = true);
   el.hidden = false;
-  el.innerHTML = `<span class="banner-icon" aria-hidden="true">&#9888;</span>
-    <span>You have <b>${n} exemption${n === 1 ? "" : "s"}</b> logged. Check the LMS to see whether the academic
-    department has updated ${n === 1 ? "it" : "them"} &mdash; remove any that now show as Present.
-    <a href="#exemptions">Go to exemptions</a></span>
-    <button class="tb-btn close" type="button" id="bannerClose" title="Close" aria-label="Close banner">&times;</button>`;
+  el.innerHTML = `<span class="banner-ico" aria-hidden="true">!</span>
+    <span>${n} exemption${n === 1 ? "" : "s"} logged. Check the LMS to see if the academic department has updated ${n === 1 ? "it" : "them"} &mdash;
+    remove any that now show as Present. <button class="linkbtn" type="button" data-goto="ex">Review</button></span>
+    <button class="tb-btn" type="button" id="bannerClose" aria-label="Close banner">&times;</button>`;
   $("bannerClose").onclick = () => {
     bannerHidden = true;
     sessionStorage.setItem(`banner-${store.current}`, "1");
@@ -319,110 +428,176 @@ function showBannerAgain() {
   sessionStorage.removeItem(`banner-${store.current}`);
 }
 
-function renderSummary() {
-  renderCharts();
+/* ---------- tiles ---------- */
+
+function semRows(p = prof()) {
+  return trackable(p).map((c) => {
+    const rec = p.records[recKey(c.code)];
+    return { c, r: calc(c, rec), x: calc(c, rec, exemptCount(c.code)) };
+  });
+}
+
+function renderTiles() {
   const p = prof();
-  const list = trackable(p);
-  const tot = { a: 0, h: 0, ea: 0 };
+  const rows = semRows(p);
+  let a = 0,
+    h = 0,
+    ea = 0;
   const cnt = { lms: { safe: 0, close: 0, lost: 0 }, ex: { safe: 0, close: 0, lost: 0 } };
   const bucket = (s) => (s === "safe" ? "safe" : s === "lost" ? "lost" : s === "idle" ? null : "close");
-  for (const c of list) {
-    const rec = p.records[recKey(c.code)];
-    const r = calc(c, rec);
-    const x = calc(c, rec, exemptCount(c.code));
-    tot.a += r.attended;
-    tot.h += r.held;
-    tot.ea += x.attended;
-    const b1 = bucket(r.status),
-      b2 = bucket(x.status);
-    if (b1) cnt.lms[b1]++;
-    if (b2) cnt.ex[b2]++;
+  for (const { r, x } of rows) {
+    a += r.attended;
+    h += r.held;
+    ea += x.attended;
+    if (bucket(r.status)) cnt.lms[bucket(r.status)]++;
+    if (bucket(x.status)) cnt.ex[bucket(x.status)]++;
   }
-  const pct = (a, h) => (h ? `${((a / h) * 100).toFixed(1)}%` : "&mdash;");
+  const pct = (v) => (h ? `${((v / h) * 100).toFixed(1)}%` : "—");
+  const tile = (k, v, sub, cls = "") => `<div class="tile"><span class="k">${k}</span><b class="v ${cls}">${v}</b><span class="s">${sub}</span></div>`;
+  const pair = (k) => `${cnt.ex[k]} with exemptions`;
   const sd = semData(p);
-  const pickedCr = (p.electives[p.sem] || []).map((code) => sd.electives.find((e) => e.code === code)?.credits || 0).reduce((a, b) => a + b, 0);
-  $("summary").innerHTML = `
-    <table class="grid summary-table">
-      <tr><th></th><th>As per LMS</th><th>With exemptions</th></tr>
-      <tr><td>Overall attendance</td><td><b>${pct(tot.a, tot.h)}</b> <span class="small">(${tot.a}/${tot.h})</span></td><td><b>${pct(tot.ea, tot.h)}</b> <span class="small">(${tot.ea}/${tot.h})</span></td></tr>
-      <tr><td>Subjects safe</td><td class="st-safe">${cnt.lms.safe}</td><td class="st-safe">${cnt.ex.safe}</td></tr>
-      <tr><td>Subjects close to the limit</td><td class="st-warn">${cnt.lms.close}</td><td class="st-warn">${cnt.ex.close}</td></tr>
-      <tr><td>Subjects short of 75%</td><td class="st-lost">${cnt.lms.lost}</td><td class="st-lost">${cnt.ex.lost}</td></tr>
-    </table>
-    <p class="small">Semester ${p.sem} &middot; ${list.length} subjects with classes &middot; ${pendingForSem(p).length} exemption(s) logged this semester${
-      sd.electiveCredits && pickedCr < sd.electiveCredits
-        ? ` &middot; <b class="st-warn">choose your electives below (${pickedCr}/${sd.electiveCredits} credits picked)</b>`
-        : ""
-    }</p>`;
+  const picked = (p.electives[p.sem] || []).map((code) => sd.electives.find((e) => e.code === code)?.credits || 0).reduce((s, v) => s + v, 0);
+  const semEx = p.exemptions.filter((e) => e.sem === p.sem).length;
+  $("tiles").innerHTML =
+    tile("Overall", pct(a), ea > a ? `&rarr; <b>${pct(ea)}</b> with exemptions &middot; ${a}/${h}` : `${a}/${h} classes`, "") +
+    tile("Safe", cnt.lms.safe, pair("safe"), "st-safe") +
+    tile("Close", cnt.lms.close, pair("close"), "st-warn") +
+    tile("Short", cnt.lms.lost, pair("lost"), "st-lost") +
+    tile("Exemptions", semEx, `this semester &middot; <button class="linkbtn" type="button" data-goto="ex">view</button>`) +
+    (sd.electiveCredits && picked < sd.electiveCredits
+      ? `<p class="tiles-note">Pick your electives: ${picked}/${sd.electiveCredits} credits chosen. <button class="linkbtn" type="button" data-goto="setup">Choose electives</button></p>`
+      : "");
 }
+
+/* ---------- charts ---------- */
+
+function renderCharts() {
+  const rows = semRows();
+  const host = $("charts");
+  const held = rows.reduce((s, d) => s + d.r.held, 0);
+  if (!rows.length || !held) {
+    host.innerHTML = `<p class="muted small">Charts appear once you have attendance numbers &mdash; fetch from the LMS or type them into a subject.</p>`;
+    return;
+  }
+  const att = rows.reduce((s, d) => s + d.r.attended, 0);
+  const exUsed = rows.reduce((s, d) => s + d.x.used, 0);
+  const absent = held - att - exUsed;
+  const pc = (n) => (n / held) * 100;
+
+  const overall = `<div class="chart">
+      <h3 class="chart-h">Classes held this semester</h3>
+      <div class="stack" role="img" aria-label="${att} attended, ${exUsed} absent but exempted, ${absent} absent, of ${held}">
+        <span class="seg fill-safe" style="width:${pc(att)}%" title="Attended: ${att}"></span>
+        ${exUsed ? `<span class="seg fill-ex" style="width:${pc(exUsed)}%" title="Absent, exempted: ${exUsed}"></span>` : ""}
+        ${absent ? `<span class="seg fill-lost" style="width:${pc(absent)}%" title="Absent: ${absent}"></span>` : ""}
+      </div>
+      <div class="legend"><span><i class="key fill-safe"></i>Attended <b>${att}</b></span><span><i class="key fill-ex"></i>Exempted <b>${exUsed}</b></span><span><i class="key fill-lost"></i>Absent <b>${absent}</b></span><span class="muted">of ${held}</span></div>
+    </div>`;
+
+  const pctRows = rows
+    .filter((d) => d.r.held)
+    .sort((a, b) => a.r.pct - b.r.pct)
+    .map(({ c, r, x }) => {
+      const extra = Math.max(0, x.pct - r.pct);
+      return `<div class="crow" title="${esc(c.name)}: ${r.attended}/${r.held} (${r.pct.toFixed(1)}%)${extra ? `, ${x.pct.toFixed(1)}% with exemptions` : ""}">
+        <span class="clabel">${esc(shortName(c.name, 26))}</span>
+        <span class="track"><span class="seg fill-${r.status}" style="width:${r.pct}%"></span>${extra ? `<span class="seg fill-ex" style="width:${extra}%"></span>` : ""}<span class="line75"></span></span>
+        <span class="cval">${Math.round(r.pct)}%${extra ? `&rarr;${Math.round(x.pct)}%` : ""}</span>
+      </div>`;
+    })
+    .join("");
+  const pctChart = `<div class="chart">
+      <h3 class="chart-h">Attendance by subject</h3>
+      <div class="crows">${pctRows}</div>
+      <div class="legend"><span><i class="key fill-safe"></i>LMS (colour = status)</span><span><i class="key fill-ex"></i>Exemptions</span><span><i class="key key-line"></i>75%</span></div>
+    </div>`;
+
+  const leaveRows = rows
+    .map(({ c, r, x }) => {
+      const cells = [];
+      for (let i = 0; i < Math.max(r.maxMiss, x.missed + x.used); i++) {
+        let cls = "cell-free";
+        if (i < x.missed) cls = i < r.maxMiss ? "cell-used" : "cell-over";
+        else if (i < x.missed + x.used) cls = "cell-ex";
+        cells.push(`<i class="cell ${cls}"></i>`);
+      }
+      return `<div class="crow" title="${esc(c.name)}: ${r.maxMiss} absences allowed, ${x.missed} counted, ${x.used} exempted">
+        <span class="clabel">${esc(shortName(c.name, 26))}</span><span class="cells">${cells.join("")}</span>
+        <span class="cval">${x.canMiss < 0 ? `<b class="st-lost">over ${-x.canMiss}</b>` : `<b>${x.canMiss}</b> left`}</span>
+      </div>`;
+    })
+    .join("");
+  const leaveChart = `<div class="chart">
+      <h3 class="chart-h">Leaves left <span class="muted">(1 square = 1 class you may miss)</span></h3>
+      <div class="crows">${leaveRows}</div>
+      <div class="legend"><span><i class="key cell cell-used"></i>Counted</span><span><i class="key cell cell-ex"></i>Exempted</span><span><i class="key cell cell-free"></i>Free</span><span><i class="key cell cell-over"></i>Over</span></div>
+    </div>`;
+  host.innerHTML = overall + pctChart + leaveChart;
+}
+
+/* ---------- subject cards ---------- */
 
 function verdict(r) {
-  if (r.status === "idle") return `Needs ${r.required} of ${r.planned} classes. Enter your numbers below or fetch from the LMS.`;
-  if (r.status === "lost") return `Missed ${r.missed}, the limit is ${r.maxMiss}. You can't reach ${r.required}/${r.planned} even by attending every remaining class.`;
-  if (r.status === "critical") return `Don't miss any more classes: attend all ${classes(r.remaining)} left.`;
-  return `You can miss ${classes(r.canMiss)} more. Attend at least ${r.needMore} of the ${classes(r.remaining)} left.`;
+  if (r.status === "idle") return `Needs ${r.required} of ${r.planned}. Fetch from LMS or tap ✎ to enter numbers.`;
+  if (r.status === "lost") return `Missed ${r.missed}, limit ${r.maxMiss}. Can't reach ${r.required}/${r.planned} even attending every class left.`;
+  if (r.status === "critical") return `Don't miss any more — attend all ${classes(r.remaining)} left.`;
+  return `Can miss ${classes(r.canMiss)} more · attend ${r.needMore} of ${r.remaining} left.`;
 }
-
 function bar(r) {
   const P = Math.max(r.planned, r.held) || 1;
   const a = (r.attended / P) * 100,
     m = (r.missed / P) * 100;
-  return `<div class="progress" title="Green: attended · Red: missed · Line: ${r.required} needed">
-    <span class="seg att" style="width:${a}%"></span><span class="seg rem" style="width:${Math.max(0, 100 - a - m)}%"></span><span class="seg miss" style="width:${m}%"></span>
+  return `<div class="pbar" title="Attended ${r.attended} · missed ${r.missed} · need ${r.required}">
+    <span class="seg fill-safe" style="width:${a}%"></span><span class="seg" style="width:${Math.max(0, 100 - a - m)}%"></span><span class="seg fill-lost" style="width:${m}%"></span>
     <span class="mark" style="left:${(r.required / P) * 100}%"></span></div>`;
 }
 
 function renderSubjects() {
   const p = prof();
-  const list = activeCourses(p).filter((c) => $("showProjects").checked || (c.track && c.credits > 0));
+  const list = activeCourses(p).filter((c) => p.showProjects || (c.track && c.credits > 0));
   const host = $("subjects");
-  if (!list.length) {
-    host.innerHTML = `<p>No subjects for this semester.</p>`;
-    return;
-  }
+  if (!list.length) return void (host.innerHTML = `<p class="muted">No subjects for this semester.</p>`);
   host.innerHTML = list
     .map((c) => {
-      const cr = `${c.credits} credit${c.credits === 1 ? "" : "s"}`;
-      if (!c.track || !c.credits) {
-        return `<fieldset class="subj noclass"><legend>${esc(c.name)}</legend><p class="small">${c.code} &middot; ${cr}${c.elective ? " &middot; elective" : ""} &middot; project / internship / non-credit &mdash; no class attendance.</p></fieldset>`;
-      }
+      const cr = `${c.credits} cr`;
+      if (!c.track || !c.credits)
+        return `<article class="subj noclass"><div class="subj-head"><div><h3>${esc(c.name)}</h3><p class="meta">${c.code} · ${cr}${c.elective ? " · elective" : ""}</p></div><span class="tag">No lectures</span></div></article>`;
       const rec = p.records[recKey(c.code)] || {};
       const ex = exemptCount(c.code);
       const r = calc(c, rec);
       const x = calc(c, rec, ex);
-      const pct = (v) => (v == null ? "&mdash;" : `${v.toFixed(1)}%`);
-      const miss = (v) => (v.status === "idle" ? `${v.maxMiss}` : v.canMiss < 0 ? `<b class="st-lost">over by ${-v.canMiss}</b>` : `${v.canMiss}`);
-      const exNote =
-        ex && x.used < ex
-          ? `<p class="small st-warn">${ex} exemption(s) logged but only ${r.missed} absence(s) recorded, so ${x.used} counted.</p>`
-          : "";
-      return `<fieldset class="subj s-${r.status}" data-code="${c.code}">
-        <legend>${esc(c.name)}</legend>
-        <p class="small meta">${c.code} &middot; ${cr} &middot; ${r.planned} classes &middot; need ${r.required}${c.elective ? " &middot; elective" : ""}</p>
+      const pct = (v) => (v == null ? "—" : `${v.toFixed(1)}%`);
+      const miss = (v) => (v.status === "idle" ? v.maxMiss : v.canMiss < 0 ? `<b class="st-lost">over ${-v.canMiss}</b>` : v.canMiss);
+      const open = openNums.has(c.code);
+      return `<article class="subj s-${r.status}" data-code="${c.code}">
+        <div class="subj-head">
+          <div class="subj-t"><h3>${esc(c.name)}</h3><p class="meta">${c.code} · ${cr} · need ${r.required}/${r.planned}${c.elective ? " · elective" : ""}</p></div>
+          <div class="subj-p"><b class="big st-${r.status}" title="${STATUS_LABEL[r.status]}">${r.pct == null ? "—" : Math.round(r.pct) + "%"}</b></div>
+        </div>
         ${bar(r)}
-        <table class="grid cmp">
-          <tr><th></th><th>As per LMS</th><th>With exemptions (${ex})</th></tr>
-          <tr><td>Attended / held</td><td>${r.attended} / ${r.held}</td><td>${x.attended} / ${x.held}</td></tr>
-          <tr><td>Attendance</td><td>${pct(r.pct)}</td><td>${pct(x.pct)}</td></tr>
-          <tr><td>Can still miss</td><td>${miss(r)}</td><td>${miss(x)}</td></tr>
-          <tr><td>Must attend (of ${r.remaining} left)</td><td>${r.needMore}</td><td>${x.needMore}</td></tr>
+        <table class="mini">
+          <tr><th></th><th>LMS</th><th>+ Exempt (${ex})</th></tr>
+          <tr><td>Attended</td><td>${r.attended}/${r.held} <span class="muted">${pct(r.pct)}</span></td><td>${x.attended}/${x.held} <span class="muted">${pct(x.pct)}</span></td></tr>
+          <tr><td>Can miss</td><td>${miss(r)}</td><td>${miss(x)}</td></tr>
+          <tr><td>Must attend</td><td>${r.needMore}/${r.remaining}</td><td>${x.needMore}/${x.remaining}</td></tr>
           <tr><td>Status</td><td><span class="tag st-${r.status}">${STATUS_LABEL[r.status]}</span></td><td><span class="tag st-${x.status}">${STATUS_LABEL[x.status]}</span></td></tr>
         </table>
         <p class="verdict st-${r.status}">${verdict(r)}</p>
-        ${r.held && r.pct < 75 && r.status !== "lost" ? `<p class="small st-warn">You're under 75% of classes held so far. Attend the next ${classes(r.catchUp)} in a row to get back above it.</p>` : ""}
-        ${exNote}
-        <div class="edit-row">
-          <label>Attended <input type="number" min="0" inputmode="numeric" data-field="attended" value="${rec.attended ?? ""}" placeholder="0" /></label>
-          <label>Held <input type="number" min="0" inputmode="numeric" data-field="held" value="${rec.held ?? ""}" placeholder="0" /></label>
-          <label>Planned <input type="number" min="1" inputmode="numeric" data-field="planned" value="${rec.planned ?? ""}" placeholder="${c.credits * POLICY.sessionsPerCredit}" /></label>
+        ${r.held && r.pct < 75 && r.status !== "lost" ? `<p class="small st-warn">Under 75% of classes held — attend the next ${classes(r.catchUp)} in a row to recover.</p>` : ""}
+        ${ex && x.used < ex ? `<p class="small st-warn">${ex} exemption(s) logged but only ${r.missed} absence(s) recorded, so ${x.used} counted.</p>` : ""}
+        <div class="acts">
+          <button class="btn sm" data-act="present" type="button" title="Log a class you attended">+ Present</button>
+          <button class="btn sm" data-act="absent" type="button" title="Log a class you missed">+ Absent</button>
+          <button class="btn sm icon" data-act="undo" type="button" title="Undo the last class logged" aria-label="Undo">&#8630;</button>
+          <button class="btn sm" data-act="exempt" type="button" title="Log an exemption for this subject">+ Exempt</button>
+          <button class="btn sm icon" data-act="nums" type="button" title="Edit numbers" aria-label="Edit numbers" aria-expanded="${open}">&#9998;</button>
         </div>
-        <div class="btn-row tight">
-          <button class="btn" data-act="present" type="button">+ Present</button>
-          <button class="btn" data-act="absent" type="button">+ Absent</button>
-          <button class="btn" data-act="undo" type="button">Undo</button>
-          <button class="btn" data-act="exempt" type="button">+ Exemption</button>
+        <div class="nums" ${open ? "" : "hidden"}>
+          <label>Attended<input type="number" min="0" inputmode="numeric" data-field="attended" value="${rec.attended ?? ""}" placeholder="0" /></label>
+          <label>Held<input type="number" min="0" inputmode="numeric" data-field="held" value="${rec.held ?? ""}" placeholder="0" /></label>
+          <label>Planned<input type="number" min="1" inputmode="numeric" data-field="planned" value="${rec.planned ?? ""}" placeholder="${c.credits * POLICY.sessionsPerCredit}" /></label>
         </div>
-      </fieldset>`;
+      </article>`;
     })
     .join("");
 }
@@ -440,189 +615,42 @@ function updateRecord(code, patch) {
 $("subjects").addEventListener("change", (e) => {
   const input = e.target.closest("input[data-field]");
   if (!input) return;
-  const code = input.closest(".subj").dataset.code;
-  updateRecord(code, { [input.dataset.field]: input.value === "" ? "" : Math.max(0, parseInt(input.value, 10)) });
-  renderSummary();
-  renderSubjects();
+  updateRecord(input.closest(".subj").dataset.code, { [input.dataset.field]: input.value === "" ? "" : Math.max(0, parseInt(input.value, 10)) });
+  renderNumbers();
 });
 
 $("subjects").addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-act]");
   if (!btn) return;
   const code = btn.closest(".subj").dataset.code;
-  if (btn.dataset.act === "exempt") {
-    $("exSubject").value = code;
-    $("exemptions").scrollIntoView({ behavior: "smooth" });
-    $("exDate").focus({ preventScroll: true });
-    return;
+  const act = btn.dataset.act;
+  if (act === "exempt") return openExDialog(null, code);
+  if (act === "nums") {
+    openNums.has(code) ? openNums.delete(code) : openNums.add(code);
+    return renderSubjects();
   }
   const rec = prof().records[recKey(code)] || {};
   const a = Number(rec.attended) || 0;
   const h = Math.max(a, Number(rec.held) || 0);
   const log = [...(rec.log || [])];
-  if (btn.dataset.act === "present") updateRecord(code, { attended: a + 1, held: h + 1, log: [...log, "P"].slice(-50) });
-  else if (btn.dataset.act === "absent") updateRecord(code, { attended: a, held: h + 1, log: [...log, "A"].slice(-50) });
-  else if (btn.dataset.act === "undo") {
+  if (act === "present") updateRecord(code, { attended: a + 1, held: h + 1, log: [...log, "P"].slice(-50) });
+  else if (act === "absent") updateRecord(code, { attended: a, held: h + 1, log: [...log, "A"].slice(-50) });
+  else if (act === "undo") {
     const last = log.pop();
-    if (!last) return;
+    if (!last) return toast("Nothing to undo for this subject.", "info");
     updateRecord(code, { attended: last === "P" ? Math.max(0, a - 1) : a, held: Math.max(0, h - 1), log });
   }
-  renderSummary();
-  renderSubjects();
-});
-
-$("showProjects").addEventListener("change", renderSubjects);
-
-$("semSel").addEventListener("change", (e) => {
-  prof().sem = Number(e.target.value);
-  save();
-  render();
-});
-
-$("logoutBtn").addEventListener("click", () => {
-  if (prof()) prof().session = null; // next login needs the LMS password to reach online data
-  store.current = null;
-  save();
-  $("lPrn").value = "";
-  renderLogin();
+  renderNumbers();
 });
 
 /* =========================================================
-   Charts ("At a glance")
+   Exemptions: online storage per PRN
    ========================================================= */
-
-const shortName = (n, max = 30) => (n.length > max ? n.slice(0, max - 1).trimEnd() + "…" : n);
-
-function renderCharts() {
-  const p = prof();
-  const rows = trackable(p).map((c) => {
-    const rec = p.records[recKey(c.code)];
-    return { c, r: calc(c, rec), x: calc(c, rec, exemptCount(c.code)) };
-  });
-  const host = $("charts");
-  const held = rows.reduce((s, d) => s + d.r.held, 0);
-  if (!rows.length || !held) {
-    host.innerHTML = `<p class="small">Charts appear here once you have attendance numbers &mdash; fetch from the LMS or type them into the subject cards.</p>`;
-    return;
-  }
-  const att = rows.reduce((s, d) => s + d.r.attended, 0);
-  const exUsed = rows.reduce((s, d) => s + d.x.used, 0);
-  const absent = held - att - exUsed;
-  const pc = (n) => (n / held) * 100;
-  const pctLms = ((att / held) * 100).toFixed(1);
-  const pctEx = (((att + exUsed) / held) * 100).toFixed(1);
-
-  // 1. Overall split of classes held
-  const overall = `
-    <div class="chart">
-      <h3 class="chart-title">Classes held this semester</h3>
-      <div class="hero">
-        <span class="hero-num">${pctLms}%</span>
-        ${exUsed ? `<span class="hero-arrow">&rarr;</span><span class="hero-num ex">${pctEx}%</span><span class="small">with exemptions</span>` : `<span class="small">attendance as per LMS</span>`}
-      </div>
-      <div class="stack" role="img" aria-label="${att} attended, ${exUsed} absent but exempted, ${absent} absent, of ${held} held">
-        <span class="stack-seg fill-safe" style="width:${pc(att)}%" title="Attended: ${att}"></span>
-        ${exUsed ? `<span class="stack-seg fill-ex" style="width:${pc(exUsed)}%" title="Absent, exemption logged: ${exUsed}"></span>` : ""}
-        ${absent ? `<span class="stack-seg fill-lost" style="width:${pc(absent)}%" title="Absent: ${absent}"></span>` : ""}
-      </div>
-      <div class="legend">
-        <span><i class="key fill-safe"></i>Attended <b>${att}</b></span>
-        <span><i class="key fill-ex"></i>Absent, exempted <b>${exUsed}</b></span>
-        <span><i class="key fill-lost"></i>Absent <b>${absent}</b></span>
-        <span class="small">of ${held} held</span>
-      </div>
-    </div>`;
-
-  // 2. Attendance % by subject vs the 75% line
-  const withData = rows.filter((d) => d.r.held);
-  const pctRows = withData
-    .sort((a, b) => a.r.pct - b.r.pct)
-    .map(({ c, r, x }) => {
-      const extra = Math.max(0, x.pct - r.pct);
-      const val = extra ? `${Math.round(r.pct)}% &rarr; ${Math.round(x.pct)}%` : `${Math.round(r.pct)}%`;
-      return `<div class="crow" title="${esc(c.name)}: ${r.attended}/${r.held} (${r.pct.toFixed(1)}%)${extra ? `, ${x.pct.toFixed(1)}% with exemptions` : ""}">
-        <span class="clabel">${esc(shortName(c.name))}</span>
-        <span class="track">
-          <span class="fill fill-${r.status}" style="width:${r.pct}%"></span>
-          ${extra ? `<span class="fill fill-ex" style="width:${extra}%"></span>` : ""}
-          <span class="line75" style="left:75%"></span>
-        </span>
-        <span class="cval">${val} <span class="tag st-${x.status}">${STATUS_LABEL[x.status]}</span></span>
-      </div>`;
-    })
-    .join("");
-  const pctChart = `
-    <div class="chart">
-      <h3 class="chart-title">Attendance by subject <span class="small">(lowest first)</span></h3>
-      <div class="crows">${pctRows}</div>
-      <div class="legend">
-        <span><i class="key fill-safe"></i>As per LMS (colour = status)</span>
-        <span><i class="key fill-ex"></i>Added by exemptions</span>
-        <span><i class="key key-line"></i>75% minimum</span>
-      </div>
-    </div>`;
-
-  // 3. Leave meter: allowed absences per subject
-  const leaveRows = rows
-    .map(({ c, r, x }) => {
-      const cells = [];
-      const missedNow = x.missed; // absences still counted after exemptions
-      for (let i = 0; i < Math.max(r.maxMiss, missedNow + x.used); i++) {
-        let cls = "cell-free";
-        if (i < missedNow) cls = i < r.maxMiss ? "cell-used" : "cell-over";
-        else if (i < missedNow + x.used) cls = "cell-ex";
-        cells.push(`<i class="cell ${cls}"></i>`);
-      }
-      const left = x.canMiss < 0 ? `<b class="st-lost">over by ${-x.canMiss}</b>` : `<b>${x.canMiss}</b> left`;
-      return `<div class="crow" title="${esc(c.name)}: ${r.maxMiss} absences allowed, ${missedNow} counted, ${x.used} covered by exemptions">
-        <span class="clabel">${esc(shortName(c.name))}</span>
-        <span class="cells">${cells.join("")}</span>
-        <span class="cval">${left}</span>
-      </div>`;
-    })
-    .join("");
-  const leaveChart = `
-    <div class="chart">
-      <h3 class="chart-title">Leaves left <span class="small">(one square = one class you may miss)</span></h3>
-      <div class="crows">${leaveRows}</div>
-      <div class="legend">
-        <span><i class="key cell cell-used"></i>Absence counted</span>
-        <span><i class="key cell cell-ex"></i>Covered by exemption</span>
-        <span><i class="key cell cell-free"></i>Still allowed</span>
-        <span><i class="key cell cell-over"></i>Over the limit</span>
-      </div>
-    </div>`;
-
-  host.innerHTML = overall + pctChart + leaveChart;
-}
-
-/* =========================================================
-   Exemptions
-   ========================================================= */
-
-function renderExemptionForm() {
-  const sel = $("exSubject");
-  const prev = sel.value;
-  const list = trackable();
-  sel.innerHTML = `<option value="">-- choose subject --</option>` + list.map((c) => `<option value="${c.code}">${esc(c.name)}</option>`).join("");
-  if (list.some((c) => c.code === prev)) sel.value = prev;
-  if (!$("exSession").options.length) {
-    $("exSession").innerHTML = `<option value="">-- choose session --</option>` + SESSIONS.map((s) => `<option>${s}</option>`).join("");
-    $("exPurpose").innerHTML = `<option value="">-- choose purpose --</option>` + PURPOSES.map((s) => `<option>${s}</option>`).join("");
-  }
-  if (!$("exDate").value) $("exDate").value = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-}
-
-function courseName(sem, code, p = prof()) {
-  const sd = batchOf(p).semesters[sem];
-  return [...sd.core, ...sd.electives].find((c) => c.code === code)?.name || code;
-}
-
-/* ---------- online storage (per PRN) ---------- */
 
 const slotKey = (x) => `${x.sem}|${x.code}|${x.date}|${x.session}`;
+const toPayload = (x) => ({ sem: x.sem, code: x.code, date: x.date, session: x.session, purpose: x.purpose, details: x.details || "" });
 let editingId = null;
-let cloudState = "local"; // "local" | "syncing" | "online" | "error"
+let cloudState = "local"; // local | syncing | online | error
 let cloudNote = "";
 
 async function cloudApi(method, body, id) {
@@ -634,24 +662,15 @@ async function cloudApi(method, body, id) {
   });
   const data = await res.json().catch(() => ({ ok: false, error: `Server error (${res.status})` }));
   if (res.status === 401 || res.status === 503) {
-    // Session expired, or storage not configured: fall back to this device.
     p.session = null;
     save();
     cloudState = "local";
     cloudNote = data.error || "";
   }
-  if (!data.ok) {
-    const err = new Error(data.error || "Request failed");
-    err.status = res.status;
-    throw err;
-  }
+  if (!data.ok) throw new Error(data.error || "Request failed");
   return data;
 }
 
-const toPayload = (x) => ({ sem: x.sem, code: x.code, date: x.date, session: x.session, purpose: x.purpose, details: x.details || "" });
-
-// Pull the PRN's exemptions from the server. Anything logged on this device
-// while offline is uploaded first, so nothing is lost.
 let pulling = null;
 function cloudPull() {
   if (!pulling) pulling = doCloudPull().finally(() => (pulling = null));
@@ -665,14 +684,11 @@ async function doCloudPull() {
   try {
     const { items } = await cloudApi("GET");
     const online = new Set(items.map(slotKey));
-    const toUpload = p.exemptions.filter((x) => !x.remote && !online.has(slotKey(x)));
-    for (const x of toUpload) {
-      const { item } = await cloudApi("POST", toPayload(x));
-      items.push(item);
-    }
+    const up = p.exemptions.filter((x) => !x.remote && !online.has(slotKey(x)));
+    for (const x of up) items.push((await cloudApi("POST", toPayload(x))).item);
     p.exemptions = items.map((x) => ({ ...x, remote: true }));
     cloudState = "online";
-    cloudNote = toUpload.length ? `Uploaded ${toUpload.length} exemption(s) saved on this device.` : "";
+    cloudNote = up.length ? `Uploaded ${up.length} exemption(s) saved on this device.` : "";
     save();
   } catch (err) {
     if (cloudState !== "local") cloudState = "error";
@@ -683,180 +699,188 @@ async function doCloudPull() {
 
 function cloudBadge() {
   const p = prof();
-  if (cloudState === "syncing") return `<p class="cloud cloud-sync">&#8987; Syncing with your PRN&hellip;</p>`;
+  if (cloudState === "syncing") return `<p class="cloud">&#8987; Syncing with PRN ${esc(store.current)}…</p>`;
   if (p.session && cloudState === "online")
-    return `<p class="cloud cloud-on">&#9729; Saved online to PRN ${esc(store.current)} &mdash; log in with your LMS password on any device to see and edit them.
-      <button class="btn small-btn" type="button" id="cloudRefresh">Refresh</button>${cloudNote ? `<br><span class="small">${esc(cloudNote)}</span>` : ""}</p>`;
-  if (p.session && cloudState === "error")
-    return `<p class="cloud cloud-err">&#9888; Couldn't reach online storage: ${esc(cloudNote)}. <button class="btn small-btn" type="button" id="cloudRefresh">Try again</button></p>`;
-  return `<p class="cloud cloud-off">&#128190; Saved on this device only.${
-    cloudNote ? ` <span class="small">(${esc(cloudNote)})</span>` : ""
-  } Log in with your LMS password to keep them online for your PRN and edit them from any device.</p>`;
+    return `<p class="cloud on">&#9729; Saved online to your PRN &middot; available on any device after a password login <button class="linkbtn" type="button" data-cloud-refresh>Refresh</button>${
+      cloudNote ? `<br><span class="small">${esc(cloudNote)}</span>` : ""
+    }</p>`;
+  if (p.session && cloudState === "error") return `<p class="cloud err">&#9888; Online storage unreachable: ${esc(cloudNote)} <button class="linkbtn" type="button" data-cloud-refresh>Retry</button></p>`;
+  return `<p class="cloud off">&#128190; On this device only${cloudNote ? ` (${esc(cloudNote)})` : ""}. Log in with your LMS password to keep exemptions online for your PRN.</p>`;
 }
+
+const sortedEx = (p = prof()) => [...p.exemptions].sort((a, b) => (b.date + b.session).localeCompare(a.date + a.session));
 
 function renderExemptions() {
   const p = prof();
-  const all = [...p.exemptions].sort((a, b) => (a.date + a.session).localeCompare(b.date + b.session));
-  $("exCount").textContent = all.length;
-  $("exCloud").innerHTML = cloudBadge();
+  const all = sortedEx(p);
+  const n = all.length;
+  $("tabExCount").textContent = n ? n : "";
+  $("sideExCount").textContent = n ? `(${n})` : "";
+  $$(".cloud-slot").forEach((el) => (el.innerHTML = cloudBadge()));
   const busy = cloudState === "syncing" ? "disabled" : "";
-  if (!all.length) {
-    $("exList").innerHTML = `<p class="small">No exemptions logged yet. Add one above whenever you miss a class for an approved activity.</p>`;
-    return;
-  }
-  $("exList").innerHTML = `<div class="scroll"><table class="grid ex-table">
-      <tr><th>#</th><th>Date</th><th>Session</th><th>Subject</th><th>Purpose</th><th></th></tr>
-      ${all
+  const empty = `<p class="muted small empty">No exemptions yet. Add one whenever you miss a class for an approved activity.</p>`;
+  const semTag = (e) => (e.sem === p.sem ? "" : ` <span class="muted">(Sem ${e.sem})</span>`);
+
+  // compact list on the dashboard
+  $("exMini").innerHTML = n
+    ? `<ul class="ex-mini">${all
         .map(
-          (e, i) => `<tr class="${e.sem === p.sem ? "" : "other-sem"} ${e.id === editingId ? "editing" : ""}">
-          <td>${i + 1}</td><td class="nowrap">${fmtDate(e.date)}</td><td class="nowrap">${esc(e.session)}</td>
-          <td>${esc(courseName(e.sem, e.code))}${e.sem === p.sem ? "" : ` <span class="small">(Sem ${e.sem})</span>`}</td>
-          <td>${esc(e.purpose)}${e.details ? `<br><span class="small">${esc(e.details)}</span>` : ""}</td>
-          <td class="nowrap"><button class="btn small-btn" type="button" data-edit="${e.id}" ${busy}>Edit</button>
-            <button class="btn small-btn" type="button" data-remove="${e.id}" title="Remove after acads update it on the LMS" ${busy}>Remove</button></td>
-        </tr>`
+          (e) => `<li class="${e.sem === p.sem ? "" : "dim"} ${e.id === editingId ? "editing" : ""}">
+          <div class="ex-txt"><b>${esc(shortName(courseName(e.sem, e.code), 34))}</b>${semTag(e)}<span class="muted small">${fmtShort(e.date)} · ${esc(shortSession(e.session))} · ${esc(e.purpose)}</span></div>
+          <div class="ex-btns"><button class="btn sm icon" type="button" data-ex-edit="${e.id}" title="Edit" aria-label="Edit" ${busy}>&#9998;</button>
+          <button class="btn sm icon" type="button" data-ex-remove="${e.id}" title="Remove" aria-label="Remove" ${busy}>&times;</button></div>
+        </li>`
         )
-        .join("")}
-    </table></div>
-    <div class="btn-row tight"><button class="btn" type="button" id="exCopy">Copy list (for application)</button></div>`;
+        .join("")}</ul>`
+    : empty;
+
+  // full table in the Exemptions tab
+  $("exFull").innerHTML = n
+    ? `<div class="tbl-wrap"><table class="grid ex-table">
+        <thead><tr><th>#</th><th>Date</th><th>Session</th><th>Subject</th><th>Purpose</th><th>Details</th><th></th></tr></thead>
+        <tbody>${all
+          .map(
+            (e, i) => `<tr class="${e.sem === p.sem ? "" : "dim"} ${e.id === editingId ? "editing" : ""}">
+            <td data-l="#">${i + 1}</td><td data-l="Date" class="nowrap">${fmtDate(e.date)}</td><td data-l="Session" class="nowrap">${esc(e.session)}</td>
+            <td data-l="Subject">${esc(courseName(e.sem, e.code))}${semTag(e)}</td><td data-l="Purpose">${esc(e.purpose)}</td><td data-l="Details">${esc(e.details || "")}</td>
+            <td class="nowrap acts-cell"><button class="btn sm" type="button" data-ex-edit="${e.id}" ${busy}>Edit</button>
+              <button class="btn sm" type="button" data-ex-remove="${e.id}" ${busy}>Remove</button></td>
+          </tr>`
+          )
+          .join("")}</tbody></table></div>`
+    : empty;
 }
 
-function setEditing(id) {
-  editingId = id;
-  const btn = $("exSubmit");
-  if (!id) {
-    btn.textContent = "Add Exemption";
-    $("exCancel").hidden = true;
-    $("exFormLegend").textContent = "Add an exemption";
-    $("exDetails").value = "";
-    $("exSession").value = "";
-    renderExemptions();
-    return;
-  }
+/* ---------- add / edit dialog ---------- */
+
+let dlgSem = null;
+function openExDialog(id = null, presetCode = null) {
   const p = prof();
-  const x = p.exemptions.find((e) => e.id === id);
-  if (!x) return setEditing(null);
-  if (x.sem !== p.sem) {
-    p.sem = x.sem; // show that semester's subjects so the exemption's subject is in the list
-    save();
-    render();
+  const x = id ? p.exemptions.find((e) => e.id === id) : null;
+  if (x?.remote && !p.session)
+    return toast("This exemption is stored online for your PRN. Log out and log in with your LMS password to change it.", "warn", true);
+  editingId = x ? x.id : null;
+  dlgSem = x ? x.sem : p.sem;
+  const subjects = trackable(p, dlgSem);
+  if (x && !subjects.some((c) => c.code === x.code)) subjects.push({ code: x.code, name: courseName(x.sem, x.code) });
+  $("exSubject").innerHTML = `<option value="">Choose subject</option>` + subjects.map((c) => `<option value="${c.code}">${esc(c.name)}</option>`).join("");
+  if (!$("exSession").options.length) {
+    $("exSession").innerHTML = `<option value="">Choose session</option>` + SESSIONS.map((s) => `<option>${s}</option>`).join("");
+    $("exPurpose").innerHTML = `<option value="">Choose purpose</option>` + PURPOSES.map((s) => `<option>${s}</option>`).join("");
   }
-  $("exSubject").value = x.code;
-  $("exDate").value = x.date;
-  $("exSession").value = x.session;
-  $("exPurpose").value = x.purpose;
-  $("exDetails").value = x.details || "";
-  btn.textContent = "Save Changes";
-  $("exCancel").hidden = false;
-  $("exFormLegend").textContent = "Edit exemption";
+  $("exSubject").value = x?.code || presetCode || "";
+  $("exDate").value = x?.date || today();
+  $("exSession").value = x?.session || "";
+  $("exPurpose").value = x?.purpose || "";
+  $("exDetails").value = x?.details || "";
+  $("exDlgTitle").textContent = x ? "Edit exemption" : "Add exemption";
+  $("exDlgSem").textContent = `Semester ${dlgSem} · ${p.session ? "saves online to your PRN" : "saves on this device"}`;
+  $("exDlgMsg").hidden = true;
+  $("exDialog").showModal();
   renderExemptions();
-  $("exFormBox").scrollIntoView({ behavior: "smooth", block: "start" });
 }
-
-$("exCancel").addEventListener("click", () => setEditing(null));
+$("exDialog").addEventListener("close", () => {
+  editingId = null;
+  renderExemptions();
+});
 
 $("exForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const p = prof();
-  const entry = {
-    sem: p.sem,
-    code: $("exSubject").value,
-    date: $("exDate").value,
-    session: $("exSession").value,
-    purpose: $("exPurpose").value,
-    details: $("exDetails").value.trim(),
+  const entry = { sem: dlgSem, code: $("exSubject").value, date: $("exDate").value, session: $("exSession").value, purpose: $("exPurpose").value, details: $("exDetails").value.trim() };
+  const fail = (m) => {
+    $("exDlgMsg").hidden = false;
+    $("exDlgMsg").className = "msg err";
+    $("exDlgMsg").textContent = m;
   };
-  if (!entry.code || !entry.date || !entry.session || !entry.purpose) return;
-  if (p.exemptions.some((x) => x.id !== editingId && slotKey(x) === slotKey(entry))) {
-    appMsg("That exemption (same subject, date and session) is already in your list.", "warn");
-    return;
-  }
-  const btn = $("exSubmit");
+  if (!entry.code || !entry.date || !entry.session || !entry.purpose) return fail("Fill in subject, date, session and purpose.");
+  if (p.exemptions.some((x) => x.id !== editingId && slotKey(x) === slotKey(entry))) return fail("You already have an exemption for that subject, date and session.");
+  const btn = $("exSave");
   btn.disabled = true;
+  btn.textContent = "Saving…";
   try {
     if (editingId) {
       const prev = p.exemptions.find((x) => x.id === editingId);
       let updated = { ...prev, ...entry, updated: new Date().toISOString() };
       if (p.session && prev?.remote) updated = { ...(await cloudApi("PUT", toPayload(entry), editingId)).item, remote: true };
       p.exemptions = p.exemptions.map((x) => (x.id === editingId ? updated : x));
-      appMsg(`Exemption updated${p.session ? " online" : ""}.`, "ok");
+      toast(`Exemption updated${p.session ? " online" : ""}.`, "ok");
     } else {
       let item = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...entry, added: new Date().toISOString() };
       if (p.session) item = { ...(await cloudApi("POST", toPayload(entry))).item, remote: true };
       p.exemptions.push(item);
       showBannerAgain();
-      appMsg(`Exemption added for ${esc(courseName(entry.sem, entry.code))} on ${fmtDate(entry.date)}${p.session ? " and saved online" : ""}.`, "ok");
+      toast(`Exemption saved for ${esc(courseName(entry.sem, entry.code))} on ${fmtDate(entry.date)}${p.session ? " (online)" : ""}.`, "ok");
     }
     save();
-    editingId = null;
-    setEditing(null);
+    $("exDialog").close();
     render();
   } catch (err) {
-    appMsg(`Couldn't save: ${esc(err.message)}. Nothing was changed.`, "err");
-    renderExemptions();
+    fail(`Couldn't save: ${err.message}. Nothing was changed.`);
   } finally {
     btn.disabled = false;
+    btn.textContent = "Save";
   }
 });
 
-$("exList").addEventListener("click", async (e) => {
+/* ---------- list actions (dashboard + tab) ---------- */
+
+document.addEventListener("click", async (e) => {
+  if (e.target.closest("[data-ex-add]")) return openExDialog();
+  const ed = e.target.closest("[data-ex-edit]");
+  if (ed) return openExDialog(ed.dataset.exEdit);
+  if (e.target.closest("[data-cloud-refresh]")) return cloudPull();
+  const rm = e.target.closest("[data-ex-remove]");
+  if (!rm) return;
   const p = prof();
-  const target = e.target.closest("[data-edit],[data-remove]");
-  const tx = target && p.exemptions.find((v) => v.id === (target.dataset.edit || target.dataset.remove));
-  if (tx?.remote && !p.session) {
-    appMsg("This exemption is stored online for your PRN. Log out and log in with your LMS password to edit or remove it.", "warn");
-    return;
-  }
-  const ed = e.target.closest("[data-edit]");
-  if (ed) return setEditing(ed.dataset.edit);
-  const rm = e.target.closest("[data-remove]");
-  if (rm) {
-    const x = p.exemptions.find((v) => v.id === rm.dataset.remove);
-    if (!x || !confirm(`Remove the exemption for ${courseName(x.sem, x.code)} on ${fmtDate(x.date)} (${x.session})?`)) return;
-    try {
-      if (p.session && x.remote) await cloudApi("DELETE", null, x.id);
-      p.exemptions = p.exemptions.filter((v) => v.id !== x.id);
-      if (editingId === x.id) setEditing(null);
-      save();
-      render();
-    } catch (err) {
-      appMsg(`Couldn't remove: ${esc(err.message)}.`, "err");
-    }
-    return;
-  }
-  if (e.target.id === "exCopy") {
-    const lines = [...p.exemptions]
-      .sort((a, b) => (a.date + a.session).localeCompare(b.date + b.session))
-      .map((x, i) => `${i + 1}. ${fmtDate(x.date)} | ${x.session} | ${courseName(x.sem, x.code)} | ${x.purpose}${x.details ? ` - ${x.details}` : ""}`);
-    const text = `Exemption request - PRN ${store.current}\n${lines.join("\n")}`;
-    try {
-      await navigator.clipboard.writeText(text);
-      appMsg("Exemption list copied. Paste it into your application or email.", "ok");
-    } catch {
-      appMsg(`Copy this list:<pre>${esc(text)}</pre>`, "info");
-    }
+  const x = p.exemptions.find((v) => v.id === rm.dataset.exRemove);
+  if (!x) return;
+  if (x.remote && !p.session) return toast("This exemption is stored online for your PRN. Log out and log in with your LMS password to remove it.", "warn", true);
+  const ok = await confirmBox(
+    "Remove exemption",
+    `Remove <b>${esc(courseName(x.sem, x.code))}</b> on ${fmtDate(x.date)} (${esc(x.session)})?<br><span class="small muted">Do this once the academic department has updated it on the LMS.</span>`,
+    "Remove"
+  );
+  if (!ok) return;
+  try {
+    if (p.session && x.remote) await cloudApi("DELETE", null, x.id);
+    p.exemptions = p.exemptions.filter((v) => v.id !== x.id);
+    save();
+    render();
+    toast("Exemption removed.", "ok");
+  } catch (err) {
+    toast(`Couldn't remove: ${esc(err.message)}.`, "err", true);
   }
 });
 
-$("exCloud").addEventListener("click", (e) => {
-  if (e.target.id === "cloudRefresh") cloudPull();
+$("exCopy").addEventListener("click", async () => {
+  const p = prof();
+  if (!p.exemptions.length) return toast("No exemptions to copy yet.", "info");
+  const lines = [...p.exemptions]
+    .sort((a, b) => (a.date + a.session).localeCompare(b.date + b.session))
+    .map((x, i) => `${i + 1}. ${fmtDate(x.date)} | ${x.session} | ${courseName(x.sem, x.code)} | ${x.purpose}${x.details ? ` - ${x.details}` : ""}`);
+  const text = `Exemption request - PRN ${store.current}\n${lines.join("\n")}`;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Exemption list copied — paste it into your application or email.", "ok");
+  } catch {
+    toast(`Copy this list:<pre>${esc(text)}</pre>`, "info", true);
+  }
 });
 
 /* =========================================================
-   Electives
+   Electives + device session
    ========================================================= */
 
 function renderElectives() {
   const p = prof();
   const sd = semData(p);
-  $("electivesBox").hidden = !sd.electives.length;
-  if (!sd.electives.length) return;
+  if (!sd.electives.length) return void ($("electives").innerHTML = `<p class="muted small">Semester ${p.sem} has no electives.</p>`);
   const picked = new Set(p.electives[p.sem] || []);
-  $("electives").innerHTML = `<p class="small">Tick the electives you're taking (${sd.electiveCredits} credits required).</p>
+  const cr = [...picked].map((code) => sd.electives.find((e) => e.code === code)?.credits || 0).reduce((s, v) => s + v, 0);
+  $("electives").innerHTML = `<p class="muted small">Tick the electives you're taking &middot; <b>${cr}/${sd.electiveCredits}</b> credits chosen</p>
     <div class="elec-list">${sd.electives
-      .map(
-        (e) => `<label class="chk"><input type="checkbox" data-elective="${e.code}" ${picked.has(e.code) ? "checked" : ""} /> ${esc(e.name)} <span class="small">(${e.credits} cr)</span></label>`
-      )
+      .map((e) => `<label class="chk"><input type="checkbox" data-elective="${e.code}" ${picked.has(e.code) ? "checked" : ""} /> ${esc(e.name)} <span class="muted small">${e.credits} cr</span></label>`)
       .join("")}</div>`;
 }
 $("electives").addEventListener("change", (e) => {
@@ -870,19 +894,36 @@ $("electives").addEventListener("change", (e) => {
   render();
 });
 
+function renderSessionInfo() {
+  const p = prof();
+  if (!p) return;
+  const saved = p.saved === true;
+  $("sessionInfo").innerHTML = `<p class="small">${
+    saved
+      ? "This session is <b>saved on this device</b>. Next time, tap Continue on the login page."
+      : "This session is <b>not saved</b> &mdash; it is cleared when you close this tab or log out."
+  } Your password is never saved.</p>
+    <p class="small">${p.session ? "&#9729; Exemptions sync online for this PRN." : "&#128190; Exemptions are on this device only (log in with your password to sync)."}</p>
+    <button class="btn sm" type="button" id="toggleSave">${saved ? "Stop saving on this device" : "Save session on this device"}</button>`;
+  $("toggleSave").onclick = async () => {
+    if (saved && !(await confirmBox("Stop saving", "Stop keeping this session on this device? It will be cleared when you close the tab.", "Stop saving"))) return;
+    p.saved = !saved;
+    save();
+    renderSessionInfo();
+    toast(p.saved ? "Session saved on this device." : "This session will be cleared when you close the tab.", "ok");
+  };
+}
+
 /* =========================================================
    LMS fetch + import
    ========================================================= */
 
+let pendingImport = null;
+
 async function fetchLms(username, password) {
   try {
-    const res = await fetch("/api/attendance", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username, password }),
-    });
-    const data = await res.json().catch(() => ({ ok: false, error: `Server error (${res.status})` }));
-    return data;
+    const res = await fetch("/api/attendance", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password }) });
+    return await res.json().catch(() => ({ ok: false, error: `Server error (${res.status})` }));
   } catch (err) {
     return { ok: false, error: `Could not reach the server: ${err.message}` };
   }
@@ -894,47 +935,38 @@ function handleFetchResult(data) {
     save();
     cloudPull();
   } else if (data.ok) {
-    // LMS accepted the password but the server couldn't open an online session.
     cloudState = "local";
-    cloudNote = "online storage isn't switched on for this site yet, so the server couldn't sign you in for it";
+    cloudNote = "online storage isn't switched on for this site yet";
     renderExemptions();
   }
-  if (!data.ok) {
-    appMsg(`Couldn't fetch from the LMS: ${esc(data.error || "unknown error")}. You can still enter numbers by hand or use <b>Paste Table</b>.`, "err");
-    return;
-  }
+  if (!data.ok) return toast(`Couldn't fetch from the LMS: ${esc(data.error || "unknown error")}. You can enter numbers with ✎ or use <b>Paste table</b>.`, "err", true);
   const imp = buildImport(data.tables || [], "the LMS attendance report");
-  if (!imp) {
-    appMsg(
-      `Signed in, but no attendance table was found on the report page. Try <b>Paste Table</b> instead.<details><summary>Page text</summary><pre>${esc(data.text || "")}</pre></details>`,
-      "warn"
-    );
-    return;
-  }
+  if (!imp)
+    return toast(`Signed in, but no attendance table was found. Try <b>Paste table</b>.<details><summary>Page text</summary><pre>${esc(data.text || "")}</pre></details>`, "warn", true);
   pendingImport = imp;
-  appMsg("");
+  toast("");
   renderImport();
+  setTab("dash", false);
   $("importPanel").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-document.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => ($(b.dataset.close).hidden = true)));
+$$("[data-close]").forEach((b) => b.addEventListener("click", () => ($(b.dataset.close).hidden = true)));
 $("syncOpen").addEventListener("click", () => {
   $("pasteBox").hidden = true;
-  $("syncBox").hidden = false;
-  $("sPass").focus();
+  $("syncBox").hidden = !$("syncBox").hidden;
+  if (!$("syncBox").hidden) $("sPass").focus();
 });
 $("pasteOpen").addEventListener("click", () => {
   $("syncBox").hidden = true;
-  $("pasteBox").hidden = false;
-  $("pasteText").focus();
+  $("pasteBox").hidden = !$("pasteBox").hidden;
+  if (!$("pasteBox").hidden) $("pasteText").focus();
 });
-
-$("syncForm").addEventListener("submit", async (e) => {
+$("syncBox").addEventListener("submit", async (e) => {
   e.preventDefault();
   const btn = $("syncBtn");
   btn.disabled = true;
-  btn.textContent = "Fetching...";
-  appMsg("Signing in to lms.siom.in, please wait...");
+  btn.textContent = "Fetching…";
+  toast("Signing in to lms.siom.in…");
   const data = await fetchLms(store.current, $("sPass").value);
   $("sPass").value = "";
   btn.disabled = false;
@@ -1048,8 +1080,7 @@ function importRows(imp) {
       if (attended == null && held != null && absent != null) attended = held - absent;
       if (held == null && attended != null && pct) held = Math.round((attended * 100) / pct);
       const o = imp.overrides[idx];
-      const course =
-        o === "" ? null : o ? allBatchCourses(p.batch).find((c) => `${c.sem}:${c.code}` === o) : matchCourse(r.join(" "), p.batch, p.sem);
+      const course = o === "" ? null : o ? allBatchCourses(p.batch).find((c) => `${c.sem}:${c.code}` === o) : matchCourse(r.join(" "), p.batch, p.sem);
       return { idx, label, attended, held, course };
     })
     .filter(Boolean);
@@ -1064,7 +1095,7 @@ function renderImport() {
     return;
   }
   panel.hidden = false;
-  const opts = (sel) => `<option value="-1">--</option>` + imp.header.map((h, i) => `<option value="${i}" ${i === sel ? "selected" : ""}>${esc(h)}</option>`).join("");
+  const opts = (sel) => `<option value="-1">—</option>` + imp.header.map((h, i) => `<option value="${i}" ${i === sel ? "selected" : ""}>${esc(h)}</option>`).join("");
   const rows = importRows(imp);
   const courses = allBatchCourses(prof().batch);
   const courseOpts = (row) =>
@@ -1072,12 +1103,12 @@ function renderImport() {
     courses
       .map((c) => {
         const v = `${c.sem}:${c.code}`;
-        return `<option value="${v}" ${row.course && `${row.course.sem}:${row.course.code}` === v ? "selected" : ""}>Sem ${c.sem} - ${esc(c.name)}</option>`;
+        return `<option value="${v}" ${row.course && `${row.course.sem}:${row.course.code}` === v ? "selected" : ""}>Sem ${c.sem} · ${esc(c.name)}</option>`;
       })
       .join("");
   const ok = rows.filter((r) => r.course && r.attended != null && r.held != null).length;
-  panel.innerHTML = `<legend>Review LMS data before saving</legend>
-    <p class="small">Found ${imp.tables.length} table(s) in ${esc(imp.source)}. Check the columns and fix any subject matched wrongly.</p>
+  panel.innerHTML = `<div class="panel-head"><h2 class="panel-h">Review LMS data before saving</h2></div>
+    <p class="muted small">From ${esc(imp.source)}. Check the columns and fix any subject matched wrongly.</p>
     ${
       imp.tables.length > 1
         ? `<label class="field">Table <select id="impTable">${imp.tables
@@ -1087,26 +1118,21 @@ function renderImport() {
     }
     <div class="colmap">
       <label class="field">Subject<select data-col="subject">${opts(imp.cols.subject)}</select></label>
-      <label class="field">Attended / present<select data-col="attended">${opts(imp.cols.attended)}</select></label>
+      <label class="field">Attended<select data-col="attended">${opts(imp.cols.attended)}</select></label>
       <label class="field">Held / total<select data-col="held">${opts(imp.cols.held)}</select></label>
-      <label class="field">Absent (optional)<select data-col="absent">${opts(imp.cols.absent)}</select></label>
-      <label class="field">Percent (optional)<select data-col="percent">${opts(imp.cols.percent)}</select></label>
+      <label class="field">Absent<select data-col="absent">${opts(imp.cols.absent)}</select></label>
+      <label class="field">Percent<select data-col="percent">${opts(imp.cols.percent)}</select></label>
     </div>
-    <div class="scroll"><table class="grid">
-      <tr><th>From LMS</th><th>Att/Held</th><th>Matched subject</th></tr>
+    <div class="tbl-wrap"><table class="grid"><thead><tr><th>From LMS</th><th>Att/Held</th><th>Matched subject</th></tr></thead><tbody>
       ${rows
         .map(
-          (r) => `<tr class="${r.course ? "" : "other-sem"}"><td>${esc(r.label)}</td><td class="nowrap">${r.attended ?? "?"} / ${r.held ?? "?"}</td>
+          (r) => `<tr class="${r.course ? "" : "dim"}"><td>${esc(r.label)}</td><td class="nowrap">${r.attended ?? "?"}/${r.held ?? "?"}</td>
           <td><select data-row="${r.idx}">${courseOpts(r)}</select></td></tr>`
         )
         .join("")}
-    </table></div>
-    <div class="btn-row">
-      <button class="btn default" id="impApply" type="button" ${ok ? "" : "disabled"}>Save ${ok} subject(s)</button>
-      <button class="btn" id="impCancel" type="button">Cancel</button>
-    </div>`;
+    </tbody></table></div>
+    <div class="row end"><button class="btn" id="impCancel" type="button">Cancel</button><button class="btn primary" id="impApply" type="button" ${ok ? "" : "disabled"}>Save ${ok} subject(s)</button></div>`;
 }
-
 $("importPanel").addEventListener("change", (e) => {
   const imp = pendingImport;
   if (!imp) return;
@@ -1146,7 +1172,7 @@ function applyImport() {
   showBannerAgain();
   save();
   render();
-  appMsg(`Saved LMS attendance for ${rows.length} subject(s), semester ${topSem}.`, "ok");
+  toast(`Saved LMS attendance for ${rows.length} subject(s), semester ${topSem}.`, "ok");
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -1164,13 +1190,14 @@ function parsePasted(text) {
 }
 $("pasteBtn").addEventListener("click", () => {
   const text = $("pasteText").value;
-  if (!text.trim()) return appMsg("Paste the table first.", "warn");
+  if (!text.trim()) return toast("Paste the table first.", "warn");
   const imp = buildImport(parsePasted(text), "your pasted table");
-  if (!imp) return appMsg("Couldn't find rows in that text.", "warn");
+  if (!imp) return toast("Couldn't find rows in that text.", "warn");
   $("pasteBox").hidden = true;
   pendingImport = imp;
-  appMsg("");
+  toast("");
   renderImport();
+  setTab("dash", false);
   $("importPanel").scrollIntoView({ behavior: "smooth", block: "start" });
 });
 
