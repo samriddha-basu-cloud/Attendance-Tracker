@@ -217,6 +217,10 @@ input[type="checkbox"] { width: 16px; height: 16px; padding: 0; box-shadow: none
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .row.end { justify-content: flex-end; margin-top: 4px; }
 .chk { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.stack-form label.remember { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.stack-form label.remember input, .strip .chk input { width: 16px; flex: 0 0 auto; }
+.strip .chk { align-items: center; flex: 0 0 auto; }
+#sessionInfo .btn { margin: 2px 0 12px; }
 
 /* =====================================================================
    Windows

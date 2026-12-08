@@ -35,7 +35,8 @@
             <label>Batch <select id="lBatch"></select></label>
             <label>Semester <select id="lSem"></select></label>
           </div>
-          <p class="note ok-note">&#128274; Your password is <b>not saved anywhere</b> &mdash; not in this browser, not on our server. It is sent once to lms.siom.in, then discarded.</p>
+          <label class="chk remember"><input type="checkbox" id="lRemember" checked /> Keep me signed in &amp; refresh attendance automatically</label>
+          <p class="note ok-note" id="pwNote"></p>
           <button type="submit" class="btn primary block" id="loginBtn">Log in &amp; fetch attendance</button>
           <button type="button" class="btn block" id="offlineBtn">Continue without fetching</button>
           <div id="loginMsg" class="msg" hidden></div>
@@ -80,7 +81,8 @@
 
         <form id="syncBox" class="strip" autocomplete="off" hidden>
           <span class="strip-title">Fetch from LMS</span>
-          <input id="sPass" type="password" autocomplete="off" placeholder="LMS password (not saved)" required />
+          <input id="sPass" type="password" autocomplete="off" placeholder="LMS password" required />
+          <label class="chk small"><input type="checkbox" id="sRemember" checked /> Keep me signed in (auto-refresh)</label>
           <button class="btn primary" type="submit" id="syncBtn">Fetch</button>
           <button class="btn" type="button" data-close="syncBox">Cancel</button>
         </form>
@@ -174,19 +176,6 @@
   </div>
 
   <!-- ================= DIALOGS ================= -->
-  <dialog id="saveDialog" class="window dlg">
-    <div class="titlebar"><span class="tb-title">Save session?</span></div>
-    <div class="win-body">
-      <p>Save this session on this device so you can continue next time without typing your details again?</p>
-      <p class="muted small">Saved: PRN, batch, semester, attendance numbers and exemptions. <b>Your password is never saved.</b>
-        If you choose "Not now", everything is cleared from this device when you close this tab.</p>
-      <div class="row end">
-        <button class="btn" type="button" id="saveNo">Not now</button>
-        <button class="btn primary" type="button" id="saveYes">Save session</button>
-      </div>
-    </div>
-  </dialog>
-
   <dialog id="exDialog" class="window dlg">
     <div class="titlebar"><span class="tb-title" id="exDlgTitle">Add exemption</span><button class="tb-btn" type="button" data-dlg-close="exDialog" aria-label="Close">&times;</button></div>
     <form id="exForm" class="win-body stack-form">

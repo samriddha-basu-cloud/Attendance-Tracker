@@ -35,9 +35,17 @@ This needs a small Redis database (Upstash has a free tier):
 
 Without the database the app still works; exemptions are then kept only on each device.
 
+### Automatic refresh ("Keep me signed in")
+
+- At login (or when fetching), students can tick **Keep me signed in & refresh attendance automatically** (on by default).
+- The server then encrypts the PRN + LMS password with AES-256-GCM (key derived from `SESSION_SECRET`, or the Redis token if that isn't set) and returns the ciphertext. The **browser** keeps it; nothing is stored on the server, and the browser alone can't decrypt it.
+- The app re-fetches attendance when the site is opened (if the data is over 5 minutes old) and every 10 minutes while it's open, applying the numbers automatically. Column choices and subject matches made under **Review matches** are remembered for these refreshes.
+- **Log out** (or *Turn off & delete saved sign-in* in Electives & Info) deletes it. If the LMS rejects the password (e.g. it was changed), auto-refresh stops and asks for the password again. A saved sign-in also expires after 120 days.
+- Unticking the box means the password is never stored anywhere; it's typed each time.
+
 ### How online exemptions are protected
 
-- A student proves they own a PRN by signing in with their **LMS password**. The server checks it with lms.siom.in once and never stores it.
+- A student proves they own a PRN by signing in with their **LMS password**. The server checks it with lms.siom.in and never stores it.
 - After that the server issues a signed session (valid 30 days) for that PRN only. Every exemption request must carry it, so one PRN can never read or change another's exemptions.
 - Logging out removes the session from that device. Signing in without a password ("Continue Without Fetching") works offline only; anything added that way is uploaded the next time the student signs in with their password.
 
@@ -56,4 +64,4 @@ vercel dev
 | `data.js` | Courses and credits for both batches |
 | `api/attendance.js` | LMS sign-in and report scraper; issues the PRN session (Vercel function) |
 | `api/exemptions.js` | Create / read / update / delete a PRN's exemptions (Vercel function) |
-| `api/_lib/` | Session signing and the Redis REST client |
+| `api/_lib/` | Session signing, the encrypted sign-in vault and the Redis REST client |

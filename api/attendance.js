@@ -2,11 +2,16 @@
 // credentials sent in the request body, opens the student attendance report
 // and returns every HTML table on that page as plain rows of text.
 //
-// Credentials are used only for this one request. They are never stored or logged.
+// Credentials are never stored on the server or logged. The body is either
+//   { username, password, remember }  - a normal login, or
+//   { vault }                          - an automatic refresh using the encrypted
+//                                        credentials the browser kept (see _lib/vault.js).
+// With remember:true (or a valid vault) the response includes a fresh vault.
 // On success it also returns a signed session token for the PRN, which the app
 // uses to read and change that PRN's exemptions (see api/exemptions.js).
 
 import { signSession } from "./_lib/session.js";
+import { openCredentials, sealCredentials } from "./_lib/vault.js";
 
 const BASE = "https://lms.siom.in";
 const LOGIN_URL = `${BASE}/login/index.php`;
@@ -126,8 +131,18 @@ export default async function handler(req, res) {
       body = {};
     }
   }
-  const username = String(body?.username || "").trim();
-  const password = String(body?.password || "");
+  let username = String(body?.username || "").trim();
+  let password = String(body?.password || "");
+  let remember = body?.remember === true;
+  if (body?.vault) {
+    const creds = openCredentials(body.vault);
+    if (!creds) {
+      res.status(401).json({ ok: false, code: "VAULT_INVALID", error: "Saved sign-in expired. Please enter your LMS password again." });
+      return;
+    }
+    ({ username, password } = creds);
+    remember = true;
+  }
   if (!username || !password) {
     res.status(400).json({ ok: false, error: "Username and password are required." });
     return;
@@ -153,17 +168,20 @@ export default async function handler(req, res) {
       );
       res.status(401).json({
         ok: false,
+        code: "LOGIN_FAILED",
         error: msg ? cellText(msg[1]) || "Invalid login, please try again." : "Invalid login, please try again.",
       });
       return;
     }
 
     session = signSession(username);
+    // A refresh keeps the original vault, so its 120-day age limit still counts from the real login.
+    const vault = body?.vault ? body.vault : remember ? sealCredentials(username, password) : null;
 
     // 3. Open the attendance report.
     const report = await request(REPORT_URL, jar);
     if (isLoginPage(report.url, report.html)) {
-      res.status(502).json({ ok: false, session, error: "Signed in, but the attendance report asked to log in again." });
+      res.status(502).json({ ok: false, session, vault, error: "Signed in, but the attendance report asked to log in again." });
       return;
     }
 
@@ -172,7 +190,7 @@ export default async function handler(req, res) {
     const bodyHtml = /<body[^>]*>([\s\S]*)<\/body>/i.exec(report.html)?.[1] || report.html;
     const text = cellText(bodyHtml).slice(0, 4000);
 
-    res.status(200).json({ ok: true, fetchedAt: new Date().toISOString(), title, tables, text, session });
+    res.status(200).json({ ok: true, prn: username, fetchedAt: new Date().toISOString(), title, tables, text, session, vault });
   } catch (err) {
     res.status(502).json({ ok: false, session, error: `Could not reach the LMS: ${err.message}` });
   }

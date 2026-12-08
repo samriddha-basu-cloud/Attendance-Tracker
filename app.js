@@ -50,7 +50,7 @@ function loadStore() {
   const ss = readJSON(sessionStorage, SS_KEY);
   const profiles = {};
   for (const [k, v] of Object.entries(ls.profiles || {})) profiles[k] = { ...v, saved: true };
-  for (const [k, v] of Object.entries(ss.profiles || {})) if (!profiles[k]) profiles[k] = { ...v, saved: v.saved === false ? false : undefined };
+  for (const [k, v] of Object.entries(ss.profiles || {})) if (!profiles[k]) profiles[k] = { ...v, saved: v.saved !== false };
   return { theme: ls.theme || "light", tab: ss.tab || "dash", current: ss.current ?? ls.current ?? null, profiles };
 }
 let store = loadStore();
@@ -72,7 +72,9 @@ function save() {
   }
 }
 
-const newProfile = (batch, sem) => ({ batch, sem, electives: {}, records: {}, exemptions: [], lastSync: null, session: null, saved: undefined });
+const newProfile = (batch, sem) => ({ batch, sem, electives: {}, records: {}, exemptions: [], lastSync: null, session: null, vault: null, importPrefs: null, saved: true });
+const REFRESH_MS = 10 * 60 * 1000; // automatic LMS refresh while the site is open
+const STALE_ON_OPEN_MS = 5 * 60 * 1000; // refresh on opening if older than this
 const prof = () => store.profiles[store.current];
 
 /* =========================================================
@@ -168,26 +170,6 @@ document.addEventListener("click", (e) => {
   const c = e.target.closest("[data-dlg-close]");
   if (c) $(c.dataset.dlgClose).close();
 });
-
-function askToSave() {
-  const p = prof();
-  if (!p || p.saved !== undefined) return;
-  const d = $("saveDialog");
-  const decide = (v) => {
-    p.saved = v;
-    save();
-    d.close();
-    renderSessionInfo();
-    toast(v ? "Session saved on this device." : "Not saved. It will be cleared when you close this tab.", "ok");
-  };
-  $("saveYes").onclick = () => decide(true);
-  $("saveNo").onclick = () => decide(false);
-  d.oncancel = (e) => {
-    e.preventDefault();
-    decide(false);
-  };
-  d.showModal();
-}
 
 /* =========================================================
    Theme + messages
@@ -302,8 +284,17 @@ $("offlineBtn").addEventListener("click", () => {
   if (!signIn()) return;
   $("lPass").value = "";
   startApp();
-  askToSave();
 });
+
+function rememberNote(cb, note) {
+  const set = () =>
+    (note.innerHTML = cb.checked
+      ? "&#128274; Your password is <b>never stored on our server</b>. With this ticked, an <b>encrypted</b> copy is kept in this browser so attendance refreshes on its own; only this site's server can unlock it, and only to sign in to lms.siom.in. Log out to delete it."
+      : "&#128274; Your password is <b>not saved anywhere</b> &mdash; not in this browser, not on our server. You'll type it each time you fetch.");
+  cb.addEventListener("change", set);
+  set();
+}
+rememberNote($("lRemember"), $("pwNote"));
 
 $("loginForm").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -315,14 +306,14 @@ $("loginForm").addEventListener("submit", async (e) => {
   btn.disabled = true;
   btn.textContent = "Connecting to LMS…";
   loginMsg("Signing in to lms.siom.in…");
-  const result = await fetchLms(prn, pass);
+  const result = await fetchLms({ username: prn, password: pass, remember: $("lRemember").checked });
   $("lPass").value = "";
   btn.disabled = false;
   btn.innerHTML = "Log in &amp; fetch attendance";
   loginMsg("");
-  startApp();
-  handleFetchResult(result);
-  askToSave();
+  if (!$("lRemember").checked) store.profiles[prn].vault = null;
+  startApp({ skipAuto: true });
+  handleFetchResult(result, "login");
 });
 
 /* =========================================================
@@ -332,7 +323,7 @@ $("loginForm").addEventListener("submit", async (e) => {
 let bannerHidden = false;
 const openNums = new Set(); // subject cards with the number editor open
 
-function startApp() {
+function startApp({ skipAuto = false } = {}) {
   if (!prof()) return renderLogin();
   pendingImport = null;
   editingId = null;
@@ -344,7 +335,9 @@ function startApp() {
   setTab(store.tab || "dash", false);
   render();
   window.scrollTo(0, 0);
-  if (prof().session) cloudPull();
+  const p = prof();
+  if (!skipAuto && p.vault && Date.now() - Date.parse(p.lastSync || 0) > STALE_ON_OPEN_MS) autoRefresh();
+  else if (p.session) cloudPull();
 }
 
 function setTab(tab, scroll = true) {
@@ -369,7 +362,7 @@ function render() {
   $("tbPrn").textContent = `PRN ${store.current}`;
   $("tbBatch").textContent = batchOf(p).label;
   fillSem($("semSel"), p.sem, true);
-  $("sbSync").textContent = p.lastSync ? `Fetched ${new Date(p.lastSync).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}` : "Not fetched from LMS yet";
+  renderSyncStatus();
   $("showProjects").checked = !!p.showProjects;
   renderBanner();
   renderNumbers();
@@ -398,6 +391,7 @@ $("logoutBtn").addEventListener("click", () => {
   const p = prof();
   if (p) {
     p.session = null; // the next login needs the LMS password to reach online data
+    p.vault = null; // logging out deletes the encrypted sign-in from this device
     if (p.saved !== true) delete store.profiles[store.current]; // unsaved sessions don't outlive the login
   }
   store.current = null;
@@ -897,20 +891,32 @@ $("electives").addEventListener("change", (e) => {
 function renderSessionInfo() {
   const p = prof();
   if (!p) return;
-  const saved = p.saved === true;
-  $("sessionInfo").innerHTML = `<p class="small">${
-    saved
-      ? "This session is <b>saved on this device</b>. Next time, tap Continue on the login page."
-      : "This session is <b>not saved</b> &mdash; it is cleared when you close this tab or log out."
-  } Your password is never saved.</p>
+  const saved = p.saved !== false;
+  $("sessionInfo").innerHTML = `
+    <p class="small"><b>Automatic refresh:</b> ${
+      p.vault
+        ? "on &mdash; attendance is fetched from the LMS when you open the site and every 10 minutes while it's open. Your password is kept here only in encrypted form."
+        : "off &mdash; tick <i>Keep me signed in</i> when you log in or fetch, to turn it on."
+    }</p>
+    ${p.vault ? `<button class="btn sm" type="button" id="autoOff">Turn off &amp; delete saved sign-in</button>` : ""}
+    <p class="small"><b>Session:</b> ${saved ? "saved on this device &mdash; reopening the link takes you straight in." : "not saved &mdash; cleared when you close this tab."}</p>
     <p class="small">${p.session ? "&#9729; Exemptions sync online for this PRN." : "&#128190; Exemptions are on this device only (log in with your password to sync)."}</p>
-    <button class="btn sm" type="button" id="toggleSave">${saved ? "Stop saving on this device" : "Save session on this device"}</button>`;
+    <button class="btn sm" type="button" id="toggleSave">${saved ? "Don't keep this session on this device" : "Keep this session on this device"}</button>`;
+  const off = $("autoOff");
+  if (off)
+    off.onclick = async () => {
+      if (!(await confirmBox("Turn off automatic refresh", "Delete the encrypted sign-in from this device? You'll need your password to fetch from the LMS again.", "Turn off"))) return;
+      p.vault = null;
+      save();
+      renderSessionInfo();
+      renderSyncStatus();
+      toast("Automatic refresh turned off and saved sign-in deleted.", "ok");
+    };
   $("toggleSave").onclick = async () => {
-    if (saved && !(await confirmBox("Stop saving", "Stop keeping this session on this device? It will be cleared when you close the tab.", "Stop saving"))) return;
+    if (saved && !(await confirmBox("Don't keep session", "Stop keeping this session on this device? It will be cleared when you close the tab.", "Don't keep"))) return;
     p.saved = !saved;
     save();
     renderSessionInfo();
-    toast(p.saved ? "Session saved on this device." : "This session will be cleared when you close the tab.", "ok");
   };
 }
 
@@ -920,39 +926,174 @@ function renderSessionInfo() {
 
 let pendingImport = null;
 
-async function fetchLms(username, password) {
+async function fetchLms(body) {
   try {
-    const res = await fetch("/api/attendance", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password }) });
+    const res = await fetch("/api/attendance", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     return await res.json().catch(() => ({ ok: false, error: `Server error (${res.status})` }));
   } catch (err) {
     return { ok: false, error: `Could not reach the server: ${err.message}` };
   }
 }
 
-function handleFetchResult(data) {
+/* ---------- automatic refresh ---------- */
+
+let refreshing = false;
+let lastAttempt = 0;
+let lastImport = null; // most recent LMS tables, for "Review matches"
+let refreshNote = "";
+
+const ago = (iso) => {
+  const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  return h < 24 ? `${h} h ago` : new Date(iso).toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
+};
+function renderSyncStatus() {
+  const p = prof();
+  if (!p) return;
+  const when = refreshing ? "Refreshing from LMS…" : p.lastSync ? `LMS updated ${ago(p.lastSync)}` : "Not fetched from LMS yet";
+  const auto = p.vault ? " · auto-refresh every 10 min" : "";
+  $("sbSync").textContent = when + auto + (refreshNote ? ` · ${refreshNote}` : "");
+  $("syncOpen").title = p.vault ? "Refresh from the LMS now" : "Fetch attendance from the LMS";
+}
+
+async function autoRefresh(mode = "auto") {
+  const p = prof();
+  if (!p?.vault || refreshing) return;
+  refreshing = true;
+  lastAttempt = Date.now();
+  renderSyncStatus();
+  const data = await fetchLms({ vault: p.vault });
+  refreshing = false;
+  if (prof() !== p) return; // logged out meanwhile
+  handleFetchResult(data, mode);
+}
+
+// Check every 30 s; refresh when the last update is 10 min old. Phones pause timers in
+// the background, so also check whenever the page becomes visible again.
+function tick() {
+  const p = prof();
+  if (!p || $("appView").hidden) return;
+  renderSyncStatus();
+  if (!p.vault || refreshing || document.hidden) return;
+  const last = Math.max(Date.parse(p.lastSync || 0) || 0, lastAttempt);
+  if (Date.now() - last >= REFRESH_MS) autoRefresh();
+}
+setInterval(tick, 30000);
+document.addEventListener("visibilitychange", () => !document.hidden && tick());
+
+function handleFetchResult(data, mode = "manual") {
+  const p = prof();
+  const quiet = mode === "auto";
+  if (data.vault) p.vault = data.vault;
   if (data.session) {
-    prof().session = data.session;
-    save();
+    p.session = data.session;
     cloudPull();
   } else if (data.ok) {
     cloudState = "local";
     cloudNote = "online storage isn't switched on for this site yet";
-    renderExemptions();
   }
-  if (!data.ok) return toast(`Couldn't fetch from the LMS: ${esc(data.error || "unknown error")}. You can enter numbers with ✎ or use <b>Paste table</b>.`, "err", true);
+  if (!data.ok) {
+    if (data.code === "VAULT_INVALID" || (data.code === "LOGIN_FAILED" && mode !== "login" && p.vault)) {
+      p.vault = null;
+      refreshNote = "";
+      save();
+      renderSyncStatus();
+      return toast(`Automatic refresh stopped: ${esc(String(data.error || "sign-in failed").replace(/\.?\s*$/, "."))} Tap <b>LMS</b> and enter your password to fetch again.`, "warn", true);
+    }
+    save();
+    refreshNote = quiet ? `last try failed ${new Date().toLocaleTimeString("en-IN", { timeStyle: "short" })}` : "";
+    renderSyncStatus();
+    if (!quiet) toast(`Couldn't fetch from the LMS: ${esc(data.error || "unknown error")}. You can enter numbers with ✎ or use <b>Paste table</b>.`, "err", true);
+    return;
+  }
+  refreshNote = "";
   const imp = buildImport(data.tables || [], "the LMS attendance report");
-  if (!imp)
-    return toast(`Signed in, but no attendance table was found. Try <b>Paste table</b>.<details><summary>Page text</summary><pre>${esc(data.text || "")}</pre></details>`, "warn", true);
-  pendingImport = imp;
-  toast("");
+  if (!imp) {
+    save();
+    renderSyncStatus();
+    if (!quiet) toast(`Signed in, but no attendance table was found. Try <b>Paste table</b>.<details><summary>Page text</summary><pre>${esc(data.text || "")}</pre></details>`, "warn", true);
+    return;
+  }
+  lastImport = imp;
+  const n = autoApply(imp, { switchSem: mode !== "auto" });
+  if (!n) {
+    // Couldn't match automatically: let the student map it once.
+    pendingImport = imp;
+    save();
+    render();
+    if (!quiet) {
+      setTab("dash", false);
+      $("importPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    return;
+  }
+  if (!quiet) toast(`Updated ${n} subject(s) from the LMS. <button class="linkbtn" type="button" data-review>Review matches</button>`, "ok");
+}
+
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("[data-review]") || !lastImport) return;
+  pendingImport = withPrefs(lastImport);
   renderImport();
   setTab("dash", false);
   $("importPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+});
+
+// Apply the student's saved column choices and subject matches (from "Review matches").
+function withPrefs(imp) {
+  const prefs = prof().importPrefs;
+  const out = { ...imp, cols: { ...imp.cols }, overrides: { ...imp.overrides } };
+  if (!prefs) return out;
+  for (const [k, name] of Object.entries(prefs.cols || {})) {
+    const i = name == null ? -1 : out.header.indexOf(name);
+    if (name == null || i >= 0) out.cols[k] = i;
+  }
+  importRows({ ...out, overrides: {} }).forEach((r) => {
+    const o = prefs.overrides?.[norm(r.label)];
+    if (o !== undefined) out.overrides[r.idx] = o;
+  });
+  return out;
+}
+
+function autoApply(imp, { switchSem }) {
+  const ready = withPrefs(imp);
+  const rows = importRows(ready).filter((r) => r.course && r.attended != null && r.held != null);
+  if (!rows.length) return 0;
+  saveRows(rows, { switchSem });
+  return rows.length;
+}
+
+function saveRows(rows, { switchSem }) {
+  const p = prof();
+  const votes = {};
+  rows.forEach((r) => (votes[r.course.sem] = (votes[r.course.sem] || 0) + 1));
+  const topSem = Number(Object.entries(votes).sort((a, b) => b[1] - a[1])[0][0]);
+  for (const r of rows) {
+    const key = `${r.course.sem}:${r.course.code}`;
+    p.records[key] = { ...(p.records[key] || {}), attended: r.attended, held: Math.max(r.attended, r.held), log: [] };
+    if (r.course.elective) {
+      const set = new Set(p.electives[r.course.sem] || []);
+      set.add(r.course.code);
+      p.electives[r.course.sem] = [...set];
+    }
+  }
+  if (switchSem) p.sem = topSem;
+  p.lastSync = new Date().toISOString();
+  pendingImport = null;
+  showBannerAgain();
+  save();
+  render();
+  return topSem;
 }
 
 $$("[data-close]").forEach((b) => b.addEventListener("click", () => ($(b.dataset.close).hidden = true)));
 $("syncOpen").addEventListener("click", () => {
   $("pasteBox").hidden = true;
+  if (prof().vault) {
+    toast("Refreshing from the LMS…");
+    return autoRefresh("manual");
+  }
   $("syncBox").hidden = !$("syncBox").hidden;
   if (!$("syncBox").hidden) $("sPass").focus();
 });
@@ -967,12 +1108,14 @@ $("syncBox").addEventListener("submit", async (e) => {
   btn.disabled = true;
   btn.textContent = "Fetching…";
   toast("Signing in to lms.siom.in…");
-  const data = await fetchLms(store.current, $("sPass").value);
+  const remember = $("sRemember").checked;
+  const data = await fetchLms({ username: store.current, password: $("sPass").value, remember });
   $("sPass").value = "";
   btn.disabled = false;
   btn.textContent = "Fetch";
   if (data.ok) $("syncBox").hidden = true;
-  handleFetchResult(data);
+  if (!remember) prof().vault = null;
+  handleFetchResult(data, "manual");
 });
 
 const STOP = new Set(["and", "of", "in", "the", "with", "using", "for", "to", "a", "an", "management"]);
@@ -1152,27 +1295,19 @@ $("importPanel").addEventListener("click", (e) => {
 
 function applyImport() {
   const p = prof();
-  const rows = importRows(pendingImport).filter((r) => r.course && r.attended != null && r.held != null);
+  const imp = pendingImport;
+  const rows = importRows(imp).filter((r) => r.course && r.attended != null && r.held != null);
   if (!rows.length) return;
-  const votes = {};
-  rows.forEach((r) => (votes[r.course.sem] = (votes[r.course.sem] || 0) + 1));
-  const topSem = Number(Object.entries(votes).sort((a, b) => b[1] - a[1])[0][0]);
-  for (const r of rows) {
-    const key = `${r.course.sem}:${r.course.code}`;
-    p.records[key] = { ...(p.records[key] || {}), attended: r.attended, held: Math.max(r.attended, r.held), log: [] };
-    if (r.course.elective) {
-      const set = new Set(p.electives[r.course.sem] || []);
-      set.add(r.course.code);
-      p.electives[r.course.sem] = [...set];
-    }
-  }
-  p.sem = topSem;
-  p.lastSync = new Date().toISOString();
-  pendingImport = null;
-  showBannerAgain();
-  save();
-  render();
-  toast(`Saved LMS attendance for ${rows.length} subject(s), semester ${topSem}.`, "ok");
+  // Remember the choices so automatic refreshes use them.
+  const cols = {};
+  for (const [k, i] of Object.entries(imp.cols)) cols[k] = i >= 0 ? imp.header[i] : null;
+  const overrides = { ...(p.importPrefs?.overrides || {}) };
+  importRows(imp).forEach((r) => {
+    if (imp.overrides[r.idx] !== undefined) overrides[norm(r.label)] = imp.overrides[r.idx];
+  });
+  p.importPrefs = { cols, overrides };
+  const topSem = saveRows(rows, { switchSem: true });
+  toast(`Saved LMS attendance for ${rows.length} subject(s), semester ${topSem}. Automatic refreshes will use these matches.`, "ok");
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
