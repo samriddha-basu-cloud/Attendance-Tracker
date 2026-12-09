@@ -548,3 +548,20 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
 [data-theme="neon"] .acts .btn { font-size: 9.5px; letter-spacing: 0.03em; padding: 4px 3px; min-width: 0; }
 [data-theme="neon"] .acts .btn.icon { min-width: 30px; font-size: 14px; }
 .acts .btn { overflow: hidden; text-overflow: ellipsis; }
+
+/* copy / paste exemption dialogs */
+dialog.dlg-wide { width: min(860px, calc(100vw - 24px)); }
+.three { display: grid; grid-template-columns: 1.4fr 0.8fr 1fr; gap: 10px; }
+#cpPreview, #peText { white-space: pre; overflow: auto; tab-size: 4; font-size: 12px; }
+.pe-table td, .pe-table th { font-size: 12px; padding: 4px 8px; }
+.pe-ok { color: var(--safe); font-weight: 600; }
+.pe-skip { color: var(--muted); }
+.pe-bad { color: var(--lost); font-weight: 600; }
+#facultyList { display: grid; gap: 8px; }
+#facultyList label { font-weight: 400; }
+#facultyList label span { font-size: 12px; color: var(--muted); }
+@media (max-width: 640px) { .three { grid-template-columns: 1fr 1fr; } .three label:first-child { grid-column: 1 / -1; } }
+.stack-form label.chk { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.stack-form label.chk input { width: 16px; flex: 0 0 auto; }
+#cpTable { max-height: 300px; overflow: auto; }
+#cpTable td, #cpTable th { font-size: 12px; padding: 4px 8px; white-space: nowrap; }

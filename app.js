@@ -72,7 +72,7 @@ function save() {
   }
 }
 
-const newProfile = (batch, sem) => ({ batch, sem, electives: {}, records: {}, exemptions: [], lastSync: null, session: null, vault: null, importPrefs: null, saved: true });
+const newProfile = (batch, sem) => ({ batch, sem, electives: {}, records: {}, exemptions: [], lastSync: null, session: null, vault: null, importPrefs: null, studentName: "", faculty: {}, saved: true });
 const REFRESH_MS = 10 * 60 * 1000; // automatic LMS refresh while the site is open
 const STALE_ON_OPEN_MS = 5 * 60 * 1000; // refresh on opening if older than this
 const prof = () => store.profiles[store.current];
@@ -369,6 +369,7 @@ function render() {
   renderExemptions();
   renderElectives();
   renderSessionInfo();
+  renderDetails();
   renderImport();
 }
 function renderNumbers() {
@@ -642,6 +643,7 @@ $("subjects").addEventListener("click", (e) => {
    ========================================================= */
 
 const slotKey = (x) => `${x.sem}|${x.code}|${x.date}|${x.session}`;
+const slotOrder = (x) => `${x.date}|${String(SESSIONS.indexOf(x.session)).padStart(2, "0")}`; // chronological within a day
 const toPayload = (x) => ({ sem: x.sem, code: x.code, date: x.date, session: x.session, purpose: x.purpose, details: x.details || "" });
 let editingId = null;
 let cloudState = "local"; // local | syncing | online | error
@@ -702,7 +704,7 @@ function cloudBadge() {
   return `<p class="cloud off">&#128190; On this device only${cloudNote ? ` (${esc(cloudNote)})` : ""}. Log in with your LMS password to keep exemptions online for your PRN.</p>`;
 }
 
-const sortedEx = (p = prof()) => [...p.exemptions].sort((a, b) => (b.date + b.session).localeCompare(a.date + a.session));
+const sortedEx = (p = prof()) => [...p.exemptions].sort((a, b) => slotOrder(b).localeCompare(slotOrder(a)));
 
 function renderExemptions() {
   const p = prof();
@@ -731,12 +733,12 @@ function renderExemptions() {
   // full table in the Exemptions tab
   $("exFull").innerHTML = n
     ? `<div class="tbl-wrap"><table class="grid ex-table">
-        <thead><tr><th>#</th><th>Date</th><th>Session</th><th>Subject</th><th>Purpose</th><th>Details</th><th></th></tr></thead>
+        <thead><tr><th>#</th><th>Date</th><th>Session</th><th>Subject</th><th>Reason</th><th>Details</th><th></th></tr></thead>
         <tbody>${all
           .map(
             (e, i) => `<tr class="${e.sem === p.sem ? "" : "dim"} ${e.id === editingId ? "editing" : ""}">
             <td data-l="#">${i + 1}</td><td data-l="Date" class="nowrap">${fmtDate(e.date)}</td><td data-l="Session" class="nowrap">${esc(e.session)}</td>
-            <td data-l="Subject">${esc(courseName(e.sem, e.code))}${semTag(e)}</td><td data-l="Purpose">${esc(e.purpose)}</td><td data-l="Details">${esc(e.details || "")}</td>
+            <td data-l="Subject">${esc(courseName(e.sem, e.code))}${semTag(e)}</td><td data-l="Reason">${esc(e.purpose)}</td><td data-l="Details">${esc(e.details || "")}</td>
             <td class="nowrap acts-cell"><button class="btn sm" type="button" data-ex-edit="${e.id}" ${busy}>Edit</button>
               <button class="btn sm" type="button" data-ex-remove="${e.id}" ${busy}>Remove</button></td>
           </tr>`
@@ -760,7 +762,7 @@ function openExDialog(id = null, presetCode = null) {
   $("exSubject").innerHTML = `<option value="">Choose subject</option>` + subjects.map((c) => `<option value="${c.code}">${esc(c.name)}</option>`).join("");
   if (!$("exSession").options.length) {
     $("exSession").innerHTML = `<option value="">Choose session</option>` + SESSIONS.map((s) => `<option>${s}</option>`).join("");
-    $("exPurpose").innerHTML = `<option value="">Choose purpose</option>` + PURPOSES.map((s) => `<option>${s}</option>`).join("");
+    $("reasonList").innerHTML = PURPOSES.map((s) => `<option value="${esc(s)}"></option>`).join("");
   }
   $("exSubject").value = x?.code || presetCode || "";
   $("exDate").value = x?.date || today();
@@ -787,7 +789,7 @@ $("exForm").addEventListener("submit", async (e) => {
     $("exDlgMsg").className = "msg err";
     $("exDlgMsg").textContent = m;
   };
-  if (!entry.code || !entry.date || !entry.session || !entry.purpose) return fail("Fill in subject, date, session and purpose.");
+  if (!entry.code || !entry.date || !entry.session || !entry.purpose) return fail("Fill in subject, date, session and reason.");
   if (p.exemptions.some((x) => x.id !== editingId && slotKey(x) === slotKey(entry))) return fail("You already have an exemption for that subject, date and session.");
   const btn = $("exSave");
   btn.disabled = true;
@@ -847,19 +849,241 @@ document.addEventListener("click", async (e) => {
   }
 });
 
-$("exCopy").addEventListener("click", async () => {
+/* ---------- copy in the exemption-sheet format ---------- */
+
+const SHEET_HEADER = ["Sr. No", "PRN", "Students Name", "Date ", "Time", "Course Name", "Reason"];
+const ddmmyyyy = (iso) => iso.split("-").reverse().join("/");
+const sheetTime = (slot) => slot.replace(/\b0(\d):/g, "$1:").replace(/\b(am|pm)\b/g, (m) => m.toUpperCase());
+const courseLabel = (x, p = prof()) => {
+  const name = courseName(x.sem, x.code, p);
+  const fac = (p.faculty || {})[x.code];
+  return fac ? `${name} - ${fac}` : name;
+};
+const reasonText = (x) => (x.details ? `${x.purpose} (${x.details})` : x.purpose);
+
+function copyText() {
+  const p = prof();
+  const start = Math.max(1, parseInt($("cpStart").value, 10) || 1);
+  const name = $("cpName").value.trim();
+  const list = [...p.exemptions]
+    .filter((x) => $("cpRange").value === "all" || x.sem === p.sem)
+    .sort((a, b) => slotOrder(a).localeCompare(slotOrder(b)));
+  const rows = list.map((x, i) => [start + i, store.current, name, ddmmyyyy(x.date), sheetTime(x.session), courseLabel(x), reasonText(x)]);
+  if ($("cpHeader").checked) rows.unshift(SHEET_HEADER);
+  return { text: rows.map((r) => r.join("\t")).join("\n"), list };
+}
+function refreshCopy() {
+  const p = prof();
+  const { text, list } = copyText();
+  $("cpPreview").value = text;
+  const lines = text.split("\n").map((l) => l.split("\t"));
+  const head = $("cpHeader").checked ? lines.shift() : null;
+  $("cpTable").innerHTML = `<table class="grid">${head ? `<thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>` : ""}<tbody>${lines
+    .map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`)
+    .join("")}</tbody></table>`;
+  const missing = [...new Set(list.filter((x) => !(p.faculty || {})[x.code]).map((x) => courseName(x.sem, x.code)))];
+  $("cpNote").innerHTML =
+    `${list.length} exemption(s). Tab-separated, so it pastes straight into Excel or Google Sheets columns.` +
+    (missing.length ? ` <b>No faculty name yet for:</b> ${missing.map(esc).join(", ")} &mdash; add them in <button class="linkbtn" type="button" data-goto="setup" data-dlg-close="copyDialog">Electives &amp; Info</button>.` : "") +
+    ($("cpName").value.trim() ? "" : " <b>Add your name</b> for the Students Name column.");
+}
+$("exCopy").addEventListener("click", () => {
   const p = prof();
   if (!p.exemptions.length) return toast("No exemptions to copy yet.", "info");
-  const lines = [...p.exemptions]
-    .sort((a, b) => (a.date + a.session).localeCompare(b.date + b.session))
-    .map((x, i) => `${i + 1}. ${fmtDate(x.date)} | ${x.session} | ${courseName(x.sem, x.code)} | ${x.purpose}${x.details ? ` - ${x.details}` : ""}`);
-  const text = `Exemption request - PRN ${store.current}\n${lines.join("\n")}`;
+  $("cpName").value = p.studentName || "";
+  $("cpPreview").hidden = true;
+  refreshCopy();
+  $("copyDialog").showModal();
+});
+["cpName", "cpStart", "cpRange", "cpHeader"].forEach((id) => $(id).addEventListener("input", refreshCopy));
+$("cpRange").addEventListener("change", refreshCopy);
+$("cpName").addEventListener("change", () => {
+  prof().studentName = $("cpName").value.trim();
+  save();
+  renderDetails();
+});
+$("cpCopy").addEventListener("click", async () => {
+  const text = copyText().text;
+  let ok = false;
   try {
     await navigator.clipboard.writeText(text);
-    toast("Exemption list copied — paste it into your application or email.", "ok");
+    ok = true;
   } catch {
-    toast(`Copy this list:<pre>${esc(text)}</pre>`, "info", true);
+    const ta = $("cpPreview");
+    ta.focus();
+    ta.select();
+    try {
+      ok = document.execCommand("copy");
+    } catch {
+      ok = false;
+    }
   }
+  if (ok) {
+    $("copyDialog").close();
+    toast("Copied — paste it into your exemption sheet.", "ok");
+  } else {
+    $("cpPreview").hidden = false;
+    $("cpPreview").focus();
+    $("cpPreview").select();
+    $("cpNote").innerHTML = "<b>Couldn't copy automatically.</b> The text is selected in the box above &mdash; press Ctrl+C (or long-press &rarr; Copy).";
+  }
+});
+
+/* ---------- paste rows from the exemption sheet ---------- */
+
+function parseSheetDate(v) {
+  v = String(v || "").trim();
+  let m = /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})$/.exec(v);
+  if (m) {
+    const y = m[3].length === 2 ? `20${m[3]}` : m[3];
+    const iso = `${y}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+    return isNaN(Date.parse(iso)) ? null : iso;
+  }
+  m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  return m && !isNaN(Date.parse(v)) ? v : null;
+}
+// Match on the start time, so "11:15 AM to 12:45 AM" (a common typo) still finds 11:15 am to 12:45 pm.
+function parseSheetTime(v) {
+  const m = /(\d{1,2})[:.](\d{2})\s*([ap])\.?\s*m/i.exec(String(v || ""));
+  if (!m) return null;
+  const startKey = `${m[1].padStart(2, "0")}:${m[2]} ${m[3].toLowerCase()}m`;
+  return SESSIONS.find((s) => s.startsWith(startKey)) || null;
+}
+// "Legal Aspects of Business - Dr. X" -> course + faculty. Tries each " - " split, keeps the best match.
+function parseSheetCourse(v) {
+  const parts = String(v || "").split(/\s+[-–—]\s+/);
+  const courses = allBatchCourses(prof().batch);
+  let best = null;
+  for (let k = parts.length; k >= 1; k--) {
+    const label = parts.slice(0, k).join(" - ");
+    for (const c of courses) {
+      const sc = similarity(label, c.name) + (c.sem === prof().sem ? 0.02 : 0) + (norm(label) === norm(c.name) ? 1 : 0);
+      if (!best || sc > best.sc) best = { c, sc, faculty: parts.slice(k).join(" - ").trim() };
+    }
+  }
+  return best && best.sc >= 0.6 ? best : null;
+}
+
+let pasteRows = [];
+function parseSheetRows(text) {
+  const p = prof();
+  const lines = text.split(/\r?\n/).filter((l) => l.trim());
+  const split = (l) => (l.includes("\t") ? l.split("\t") : l.split(/\s{2,}|\s*\|\s*/)).map((x) => x.trim());
+  let idx = { sr: 0, prn: 1, name: 2, date: 3, time: 4, course: 5, reason: 6 };
+  const out = [];
+  const seen = new Set(p.exemptions.map(slotKey));
+  lines.forEach((line) => {
+    let cells = split(line);
+    if (cells.some((c) => /^prn$/i.test(c)) || cells.some((c) => /course\s*name/i.test(c))) {
+      const find = (re) => cells.findIndex((c) => re.test(c));
+      idx = { sr: find(/^sr/i), prn: find(/^prn$/i), name: cells.findIndex((c) => /name/i.test(c) && !/course/i.test(c)), date: find(/^date/i), time: find(/^time|session/i), course: find(/course/i), reason: find(/reason|purpose/i) };
+      return; // header row
+    }
+    if (cells.length === 6 && idx.sr === 0) cells = ["", ...cells]; // no Sr. No column
+    const get = (k) => (idx[k] >= 0 ? cells[idx[k]] || "" : "");
+    const row = { raw: line, name: get("name"), prn: get("prn").replace(/\D/g, ""), reason: get("reason") };
+    row.date = parseSheetDate(get("date"));
+    row.session = parseSheetTime(get("time"));
+    row.match = parseSheetCourse(get("course"));
+    row.courseText = get("course");
+    if (row.prn && row.prn !== store.current) row.status = `different PRN (${row.prn})`;
+    else if (!row.date) row.status = "date not understood";
+    else if (!row.session) row.status = "time not understood";
+    else if (!row.match) row.status = "course not recognised";
+    else if (!row.reason) row.status = "no reason";
+    else {
+      row.entry = { sem: row.match.c.sem, code: row.match.c.code, date: row.date, session: row.session, purpose: row.reason.slice(0, 60), details: row.reason.slice(60).trim() };
+      if (seen.has(slotKey(row.entry))) row.status = "already in your list";
+      else {
+        seen.add(slotKey(row.entry));
+        row.status = "new";
+      }
+    }
+    out.push(row);
+  });
+  return out;
+}
+function renderPastePreview() {
+  pasteRows = parseSheetRows($("peText").value);
+  const n = pasteRows.filter((r) => r.status === "new").length;
+  $("peImport").disabled = !n;
+  $("peImport").textContent = n ? `Add ${n} exemption(s)` : "Add exemptions";
+  if (!pasteRows.length) return void ($("pePreview").innerHTML = "");
+  $("pePreview").innerHTML = `<div class="tbl-wrap"><table class="grid pe-table"><thead><tr><th>Date</th><th>Time</th><th>Course</th><th>Reason</th><th>Status</th></tr></thead><tbody>${pasteRows
+    .map(
+      (r) => `<tr><td class="nowrap">${r.date ? fmtDate(r.date) : "?"}</td><td class="nowrap">${r.session ? esc(sheetTime(r.session)) : "?"}</td>
+      <td>${r.match ? `${esc(r.match.c.name)} <span class="muted">(Sem ${r.match.c.sem})</span>` : esc(r.courseText)}</td><td>${esc(r.reason)}</td>
+      <td class="${r.status === "new" ? "pe-ok" : r.status === "already in your list" ? "pe-skip" : "pe-bad"}">${esc(r.status)}</td></tr>`
+    )
+    .join("")}</tbody></table></div>`;
+}
+$("exPasteOpen").addEventListener("click", () => {
+  $("peText").value = "";
+  renderPastePreview();
+  $("pasteExDialog").showModal();
+  $("peText").focus();
+});
+$("peText").addEventListener("input", renderPastePreview);
+$("peImport").addEventListener("click", async () => {
+  const p = prof();
+  const rows = pasteRows.filter((r) => r.status === "new");
+  const btn = $("peImport");
+  btn.disabled = true;
+  btn.textContent = "Adding…";
+  let added = 0;
+  try {
+    for (const r of rows) {
+      let item = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...r.entry, added: new Date().toISOString() };
+      if (p.session) item = { ...(await cloudApi("POST", toPayload(r.entry))).item, remote: true };
+      p.exemptions.push(item);
+      added++;
+      // learn details from the sheet
+      if (r.match.faculty) p.faculty = { ...(p.faculty || {}), [r.match.c.code]: (p.faculty || {})[r.match.c.code] || r.match.faculty };
+      if (r.name && !p.studentName) p.studentName = r.name;
+      if (r.match.c.elective) {
+        const set = new Set(p.electives[r.match.c.sem] || []);
+        set.add(r.match.c.code);
+        p.electives[r.match.c.sem] = [...set];
+      }
+    }
+    $("pasteExDialog").close();
+    toast(`Added ${added} exemption(s)${p.session ? " and saved them online" : ""}.`, "ok");
+  } catch (err) {
+    toast(`Added ${added} of ${rows.length}; then failed: ${esc(err.message)}`, "err", true);
+  } finally {
+    showBannerAgain();
+    save();
+    render();
+    btn.disabled = false;
+  }
+});
+
+/* ---------- name + faculty (Electives & Info) ---------- */
+
+function renderDetails() {
+  const p = prof();
+  if (document.activeElement !== $("studentName")) $("studentName").value = p.studentName || "";
+  const list = trackable(p);
+  $("facultyList").innerHTML = list.length
+    ? `<p class="small" style="font-weight:600">Faculty (Semester ${p.sem})</p>` +
+      list
+        .map((c) => `<label><span>${esc(c.name)}</span><input data-faculty="${c.code}" maxlength="60" placeholder="e.g. Dr. Name Surname" value="${esc((p.faculty || {})[c.code] || "")}" /></label>`)
+        .join("")
+    : "";
+}
+$("studentName").addEventListener("change", (e) => {
+  prof().studentName = e.target.value.trim();
+  save();
+});
+$("facultyList").addEventListener("change", (e) => {
+  const inp = e.target.closest("[data-faculty]");
+  if (!inp) return;
+  const p = prof();
+  p.faculty = { ...(p.faculty || {}) };
+  const v = inp.value.trim();
+  if (v) p.faculty[inp.dataset.faculty] = v;
+  else delete p.faculty[inp.dataset.faculty];
+  save();
 });
 
 /* =========================================================

@@ -131,6 +131,7 @@
           <div class="sec-head">
             <h2>Exemptions log</h2>
             <span class="grow"></span>
+            <button class="btn" type="button" id="exPasteOpen">Paste list</button>
             <button class="btn" type="button" id="exCopy">Copy list</button>
             <button class="btn primary" type="button" data-ex-add>+ Add exemption</button>
           </div>
@@ -149,6 +150,14 @@
               <div id="electives"></div>
             </section>
             <div class="setup-side">
+              <section class="panel">
+                <h2 class="panel-h">Details for exemption lists</h2>
+                <p class="muted small">Used when you copy your exemptions. Pasting a list from your sheet fills these in automatically.</p>
+                <div class="stack-form">
+                  <label>Your name <input id="studentName" maxlength="80" placeholder="e.g. Samriddha Basu" /></label>
+                  <div id="facultyList"></div>
+                </div>
+              </section>
               <section class="panel">
                 <h2 class="panel-h">Display</h2>
                 <label class="chk"><input type="checkbox" id="showProjects" /> Show projects, internship and non-credit items</label>
@@ -185,7 +194,8 @@
         <label>Date <input id="exDate" type="date" required /></label>
         <label>Session <select id="exSession" required></select></label>
       </div>
-      <label>Purpose <select id="exPurpose" required></select></label>
+      <label>Reason <input id="exPurpose" list="reasonList" maxlength="60" placeholder="e.g. Six Sigma Scouting" required /></label>
+      <datalist id="reasonList"></datalist>
       <label>Details <span class="muted">(optional)</span> <input id="exDetails" maxlength="120" placeholder="e.g. Inter-college case competition" /></label>
       <div id="exDlgMsg" class="msg" hidden></div>
       <div class="row end">
@@ -193,6 +203,38 @@
         <button class="btn primary" type="submit" id="exSave">Save</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="copyDialog" class="window dlg dlg-wide">
+    <div class="titlebar"><span class="tb-title">Copy exemptions</span><button class="tb-btn" type="button" data-dlg-close="copyDialog" aria-label="Close">&times;</button></div>
+    <div class="win-body stack-form">
+      <div class="three">
+        <label>Your name <input id="cpName" maxlength="80" placeholder="Students Name column" /></label>
+        <label>Start Sr. No at <input id="cpStart" type="number" min="1" value="1" inputmode="numeric" /></label>
+        <label>Which <select id="cpRange"><option value="all">All exemptions</option><option value="sem">This semester only</option></select></label>
+      </div>
+      <label class="chk"><input type="checkbox" id="cpHeader" checked /> Include the header row</label>
+      <div id="cpTable" class="tbl-wrap"></div>
+      <textarea id="cpPreview" rows="8" readonly spellcheck="false" hidden></textarea>
+      <p class="muted small" id="cpNote"></p>
+      <div class="row end">
+        <button class="btn" type="button" data-dlg-close="copyDialog">Close</button>
+        <button class="btn primary" type="button" id="cpCopy">Copy</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="pasteExDialog" class="window dlg dlg-wide">
+    <div class="titlebar"><span class="tb-title">Paste exemptions</span><button class="tb-btn" type="button" data-dlg-close="pasteExDialog" aria-label="Close">&times;</button></div>
+    <div class="win-body stack-form">
+      <p class="muted small">Copy rows from your exemption sheet (Sr. No, PRN, Students Name, Date, Time, Course Name, Reason) and paste them here. The header row is optional.</p>
+      <textarea id="peText" rows="6" spellcheck="false" placeholder="4&#9;25020741055&#9;Your Name&#9;04/12/2026&#9;9:30 AM to 11:00 AM&#9;Legal Aspects of Business - Dr. Faculty&#9;Six Sigma Scouting"></textarea>
+      <div id="pePreview"></div>
+      <div class="row end">
+        <button class="btn" type="button" data-dlg-close="pasteExDialog">Cancel</button>
+        <button class="btn primary" type="button" id="peImport" disabled>Add exemptions</button>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="confirmDialog" class="window dlg dlg-sm">
